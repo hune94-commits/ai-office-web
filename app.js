@@ -697,6 +697,47 @@
     return mine ? null : agent;
   }
 
+  // ---------------------------------------------------- 한 묶음(@멘션 배치)
+  // @전체 · @뮤즈 @부이 처럼 여러 명에게 보내면 서버는 대상마다 항목을 따로 만든다.
+  // (같은 message · meeting_id 없음 · created_at 이 거의 같은 시각)
+  // 그대로 그리면 내 질문 말풍선이 대상 수만큼 반복되므로 한 묶음으로 접는다.
+  const BATCH_WINDOW_MS = 10000;
+
+  function batchable(item) {
+    return Boolean(item) && isMine(item) && !item.meeting_id && !parseMeeting(item.message);
+  }
+
+  function sameBatch(a, b) {
+    if (!batchable(a) || !batchable(b)) return false;
+    if (String(a.message || "") !== String(b.message || "")) return false;
+    const ta = Date.parse(a.created_at);
+    const tb = Date.parse(b.created_at);
+    if (Number.isNaN(ta) || Number.isNaN(tb)) {
+      return String(a.created_at || "") === String(b.created_at || "");
+    }
+    return Math.abs(ta - tb) <= BATCH_WINDOW_MS;
+  }
+
+  /** 화면에 그릴 단위로 묶는다. batch 묶음은 items 배열에 대상별 항목을 담는다. */
+  function groupFeed(items) {
+    const groups = [];
+    const open = new Map();
+    items.forEach((item) => {
+      if (batchable(item)) {
+        const key = String(item.message || "");
+        const group = open.get(key);
+        if (group && sameBatch(group.items[0], item)) {
+          group.items.push(item);
+          return;
+        }
+      }
+      const group = { batch: batchable(item), items: [item] };
+      groups.push(group);
+      if (group.batch) open.set(String(item.message || ""), group);
+    });
+    return groups;
+  }
+
   function renderRoom() {
     const nearBottom =
       els.roomFeed.scrollHeight - els.roomFeed.scrollTop - els.roomFeed.clientHeight < 120;
@@ -717,21 +758,39 @@
     }
 
     let lastDay = "";
-    visible.forEach((item) => {
-      const day = fmtDay(item.created_at);
+    groupFeed(visible).forEach((group) => {
+      const head = group.items[0];
+      const day = fmtDay(head.created_at);
       if (day && day !== lastDay) {
         els.roomFeed.append(el("div", "day-rule", day));
         lastDay = day;
       }
-      const parsed = parseMeeting(item.message);
-      if (parsed && parsed.turn >= 2) {
-        els.roomFeed.append(relayBadge(item, parsed));
-      } else {
-        els.roomFeed.append(bubble(item, parsed));
+
+      if (!group.batch) {
+        const parsed = parseMeeting(head.message);
+        if (parsed && parsed.turn >= 2) {
+          els.roomFeed.append(relayBadge(head, parsed));
+        } else {
+          els.roomFeed.append(bubble(head, parsed));
+        }
+        if (head.status === "done" && head.reply) {
+          els.roomFeed.append(replyBubble(head));
+        }
+        return;
       }
-      if (item.status === "done" && item.reply) {
-        els.roomFeed.append(replyBubble(item));
-      }
+
+      // 내 질문은 한 번만. 아직 답이 없는 대상은 말풍선 없이 상태줄에서만 기다린다.
+      els.roomFeed.append(
+        bubble(head, null, {
+          hideIds: group.items.map((item) => item.id),
+          reach: group.items.map((item) => item.target),
+        }),
+      );
+      group.items.forEach((item) => {
+        if (item.status === "done" && item.reply) {
+          els.roomFeed.append(replyBubble(item));
+        }
+      });
     });
 
     updateStatus();
@@ -760,12 +819,15 @@
       reply: null,
       created_at: item.replied_at || item.created_at,
     };
-    const node = bubble(synth, null);
+    // ✕ 는 답변이 달린 원래 항목을 숨긴다(한 묶음이면 그 대상 답변만 사라진다).
+    const node = bubble(synth, null, { hideIds: [item.id] });
     node.dataset.id = item.id;
     return node;
   }
 
-  function bubble(item, parsed) {
+  function bubble(item, parsed, options) {
+    const opts = options || {};
+    const hideIds = Array.isArray(opts.hideIds) && opts.hideIds.length ? opts.hideIds : [item.id];
     const mine = isMine(item);
     const agent = agentOf(item);
     const wrap = el("div", "bubble");
@@ -789,10 +851,14 @@
     if (item.meeting_id && parsed) {
       top.append(el("span", "turn-badge", `${parsed.turn}/${parsed.max}`));
     }
+    if (Array.isArray(opts.reach) && opts.reach.length > 1) {
+      const badge = el("span", "turn-badge", `${opts.reach.length}명에게`);
+      top.append(badge);
+    }
     const hide = el("button", "hide-btn", "✕");
     hide.type = "button";
     hide.title = "이 화면에서만 숨기기";
-    hide.addEventListener("click", () => hideOne(item.id));
+    hide.addEventListener("click", () => hideMany(hideIds));
     top.append(hide);
     body.append(top);
 
@@ -821,13 +887,20 @@
     const dot = el("span", "dot");
     els.roomStatus.append(dot);
     if (pending.length) {
-      const next = pending[0];
+      const labels = [];
+      pending.forEach((item) => {
+        const label = item.target_label || AGENT_BY_ID[item.target]?.label || item.target;
+        if (!labels.includes(label)) labels.push(label);
+      });
+      const waiting = labels.slice(0, 3).join("·");
+      const more = labels.length > 3 ? ` 외 ${labels.length - 3}명` : "";
+      const meeting = pending.find((item) => item.meeting_id);
       els.roomStatus.append(
         el(
           "span",
           "",
-          `다음 답변을 기다려요 · ${next.target_label}${
-            next.meeting_id ? ` (회의 ${next.turn_index}/${next.max_turns})` : ""
+          `다음 답변을 기다려요 · ${waiting}${more}${
+            meeting ? ` (회의 ${meeting.turn_index}/${meeting.max_turns})` : ""
           }`,
         ),
       );
@@ -839,9 +912,11 @@
     els.undoHide.classList.toggle("hidden", state.hideStack.length === 0);
   }
 
-  function hideOne(id) {
-    state.hidden.add(id);
-    state.hideStack.push([id]);
+  function hideMany(ids) {
+    const list = (ids || []).filter((id) => id && !state.hidden.has(id));
+    if (!list.length) return;
+    list.forEach((id) => state.hidden.add(id));
+    state.hideStack.push(list);
     persistHidden();
     renderRoom();
   }
@@ -1121,8 +1196,30 @@
     }
   });
 
+  // ------------------------------------------------------------------- PWA
+  /** 홈 화면에 추가한 앱이 오프라인에서도 껍데기를 열 수 있게 서비스 워커를 건다. */
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    if (!/^https?:$/.test(location.protocol)) return;
+    navigator.serviceWorker.register("sw.js").catch(() => {
+      /* file:// · 사생활 보호 모드 등록 실패는 앱 동작에 영향 없다 */
+    });
+  }
+
   // ------------------------------------------------------------------ 시작
+  /** 홈 화면 바로가기(?tab=room)로 열어도 그 탭으로 시작한다. */
+  function tabFromUrl() {
+    try {
+      const tab = new URLSearchParams(location.search).get("tab");
+      if (tab === "desk" || tab === "room") state.tab = tab;
+    } catch {
+      /* URL 파싱 불가면 기본 탭 유지 */
+    }
+  }
+
   async function boot() {
+    registerServiceWorker();
+    tabFromUrl();
     initGoogle();
     const saved = store.get(SESSION_KEY, null);
     if (!saved || !saved.token) {

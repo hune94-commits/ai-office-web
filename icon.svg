@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="AI 비서실">
+  <title>AI 비서실</title>
+  <rect width="512" height="512" rx="112" fill="#1a7f5a" />
+  <rect x="140" y="136" width="232" height="176" rx="54" fill="#ffffff" />
+  <path d="M186 290 L172 356 L246 302 Z" fill="#ffffff" />
+  <circle cx="200" cy="224" r="26" fill="#a9efd8" />
+  <circle cx="256" cy="224" r="26" fill="#ded2ff" />
+  <circle cx="312" cy="224" r="26" fill="#ffd8b3" />
+</svg>
