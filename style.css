@@ -639,6 +639,27 @@ textarea::placeholder {
   word-break: break-word;
   color: #23262b;
   box-shadow: var(--shadow-sm);
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+/* 카톡식 롱프레스 복사 — 누르는 동안 살짝 눌리고, 복사되면 테두리가 빛난다 */
+@media (hover: none) {
+  .text {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+.text.is-pressing {
+  transform: scale(0.985);
+  filter: brightness(0.96);
+}
+
+.text.is-copied {
+  outline: 2px solid rgba(22, 24, 29, 0.28);
+  outline-offset: 1px;
 }
 
 .bubble.me .text {
@@ -673,7 +694,8 @@ textarea::placeholder {
   text-align: right;
 }
 
-.hide-btn {
+.hide-btn,
+.copy-btn {
   border: 0;
   background: transparent;
   color: #b3b7be;
@@ -685,7 +707,9 @@ textarea::placeholder {
 }
 
 .bubble:hover .hide-btn,
-.bubble:focus-within .hide-btn {
+.bubble:focus-within .hide-btn,
+.bubble:hover .copy-btn,
+.bubble:focus-within .copy-btn {
   opacity: 1;
 }
 

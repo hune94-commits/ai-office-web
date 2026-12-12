@@ -174,6 +174,143 @@
     }, 2400);
   }
 
+/* @copy:start */
+  // ── 말풍선 꾹 눌러 복사 (카톡식) ──
+  // 450ms 누르고 있으면 말풍선 본문만 클립보드로. 움직이면 취소되고, 버튼·링크 위에서는 동작하지 않는다.
+  // 웹 앱(app.js)과 미니앱(index.html)이 이 블록을 바이트까지 똑같이 품는다 — test_copy.py 가 확인한다.
+  const COPYPRESS = (function () {
+    const HOLD_MS = 450;
+    const MOVE_PX = 10;
+
+    /** 복사할 본문. 렌더할 때 data-copy 로 넣어 둔 순수 메시지 텍스트를 먼저 쓴다. */
+    function textOf(node) {
+      if (!node) return "";
+      const data = node.dataset || {};
+      const raw = data.copy === undefined || data.copy === null ? node.textContent || "" : data.copy;
+      return String(raw).replace(/^\s+|\s+$/g, "");
+    }
+
+    /** 누른 곳이 버튼·링크·입력·영상이면 복사 대상이 아니다(원래 동작을 살린다). */
+    function interactive(node, stop) {
+      let cur = node;
+      while (cur && cur !== stop) {
+        const tag = String(cur.tagName || "").toUpperCase();
+        if (tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "VIDEO" || tag === "AUDIO") return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+
+    /** 클립보드 API 가 없거나 막혔을 때: 숨은 textarea + execCommand */
+    function legacy(text) {
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.top = "-1000px";
+        area.style.opacity = "0";
+        if (typeof area.select === "function") area.select();
+        if (typeof area.setSelectionRange === "function") area.setSelectionRange(0, text.length);
+        document.body.appendChild(area);
+        const done = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+        document.body.removeChild(area);
+        return Boolean(done);
+      } catch (_) { return false; }
+    }
+
+    function write(text) {
+      const nav = typeof navigator !== "undefined" ? navigator : null;
+      const clip = nav ? nav.clipboard : null;
+      if (!clip || typeof clip.writeText !== "function") return Promise.resolve(legacy(text));
+      let pending;
+      try { pending = clip.writeText(text); } catch (_) { return Promise.resolve(legacy(text)); }
+      return Promise.resolve(pending).then(
+        function () { return true; },
+        function () { return legacy(text); }
+      );
+    }
+
+    /** 지금 바로 복사 — 길게 누르기·복사 버튼이 같이 쓴다. */
+    function copy(node, options) {
+      const opts = options || {};
+      const text = textOf(node);
+      if (!text) return Promise.resolve(false);
+      try {
+        const nav = typeof navigator !== "undefined" ? navigator : null;
+        if (nav && typeof nav.vibrate === "function") nav.vibrate(15);
+      } catch (_) { /* 진동 없는 기기 */ }
+      return write(text).then(function (ok) {
+        if (typeof opts.onCopy === "function") opts.onCopy(text, ok);
+        return ok;
+      });
+    }
+
+    function attach(node, options) {
+      if (!node || node.__copyBound) return false;
+      node.__copyBound = true;
+      const opts = options || {};
+      const allowed = typeof opts.enabled === "function" ? opts.enabled : function () { return true; };
+      let timer = null;
+      let press = null;
+
+      function settle() {
+        if (timer !== null) {
+          if (typeof clearTimeout === "function") clearTimeout(timer);
+          timer = null;
+        }
+        if (press) {
+          press.done = true;
+          press = null;
+        }
+        node.classList.remove("is-pressing");
+      }
+
+      function onDown(event) {
+        if (press) return;
+        if (!allowed()) return;
+        if (event && typeof event.button === "number" && event.button > 0) return;
+        if (interactive(event && event.target, node)) return;
+        const me = {
+          x: Number(event && event.clientX) || 0,
+          y: Number(event && event.clientY) || 0,
+          done: false,
+        };
+        press = me;
+        // 터치는 브라우저가 대상 요소에 알아서 묶어 두므로(implicit capture) pointermove 가 계속 이 노드로 온다.
+        node.classList.add("is-pressing");
+        timer = setTimeout(function () {
+          timer = null;
+          if (me.done) return;
+          me.done = true;
+          press = null;
+          node.classList.remove("is-pressing");
+          if (!textOf(node)) return;
+          node.classList.add("is-copied");
+          setTimeout(function () { node.classList.remove("is-copied"); }, 700);
+          copy(node, opts);
+        }, HOLD_MS);
+      }
+
+      function onMove(event) {
+        if (!press) return;
+        const dx = (Number(event && event.clientX) || 0) - press.x;
+        const dy = (Number(event && event.clientY) || 0) - press.y;
+        if (dx * dx + dy * dy > MOVE_PX * MOVE_PX) settle();
+      }
+
+      node.addEventListener("pointerdown", onDown);
+      node.addEventListener("pointermove", onMove);
+      node.addEventListener("pointerup", settle);
+      node.addEventListener("pointercancel", settle);
+      node.addEventListener("pointerleave", settle);
+      return true;
+    }
+
+    return { attach: attach, copy: copy, textOf: textOf, HOLD_MS: HOLD_MS, MOVE_PX: MOVE_PX };
+  })();
+/* @copy:end */
+
   function fmtTime(iso) {
     if (!iso) return "";
     const date = new Date(iso);
@@ -1798,6 +1935,24 @@ const CAPTURE = (() => {
       richText(text, displayText(item.message));
     }
     body.append(text);
+    // 꾹 누르면 이 말풍선의 본문만 복사된다 — 이름·시간·숨기기 버튼은 빠진다.
+    text.dataset.copy = parsed
+      ? [parsed.topic || item.topic, parsed.body && parsed.body !== parsed.topic ? parsed.body : ""]
+          .filter(Boolean)
+          .map(displayText)
+          .join("\n")
+      : displayText(item.message);
+    const copyNote = (value, ok) => toast(ok ? "메시지를 복사했어요" : "복사하지 못했어요 · 다시 시도해 주세요");
+    COPYPRESS.attach(text, { enabled: () => !state.capture.active, onCopy: copyNote });
+    const copyBtn = el("button", "copy-btn", "⧉");
+    copyBtn.type = "button";
+    copyBtn.title = "메시지 복사";
+    copyBtn.setAttribute("aria-label", "메시지 복사");
+    copyBtn.addEventListener("click", () => {
+      if (state.capture.active) return; // 캡처 구간 고르는 중에는 말풍선 선택을 방해하지 않는다
+      COPYPRESS.copy(text, { onCopy: copyNote });
+    });
+    top.append(copyBtn);
     if (Array.isArray(item.attachments) && item.attachments.length) {
       body.append(attachmentsView(item.attachments));
     }

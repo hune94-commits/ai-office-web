@@ -55,6 +55,23 @@ GitHub Pages 로 서비스되고, 서버는 [ai-office-relay](https://github.com
 - 파일은 서버 `/tmp/ai_office_uploads` 에만 두므로 **서버가 재시작·재배포되면 대화와 함께 사라집니다**.
 - 같은 기능의 Pickle 미니앱(`mini-apps/ai-office/`)은 런타임이 한 요청·응답을 **192KB까지만** 다룹니다. 그래서 미니앱 쪽은 사진을 1600px·JPEG(≤140KB)로 줄여 보내고, 그보다 큰 파일은 96KB 조각으로 나눠 올린 뒤 백엔드가 합칩니다. 이 웹앱은 릴레이에 직접 붙으므로 그 제한이 없습니다.
 
+## 🖐️ 말풍선 꾹 눌러 복사 (카톡식)
+
+말풍선을 **450ms 꾹 누르면** 그 말풍선의 본문만 클립보드로 복사되고 `메시지를 복사했어요` 토스트가 뜹니다.
+
+- 복사되는 건 순수 메시지 텍스트입니다. 이름·시간·`4/4` 배지·`✕`·`[첨부: …]` 줄은 빠집니다.
+  (회의 말풍선은 `주제` + `\n` + `본문`)
+- 누르고 있는 동안 말풍선이 살짝 눌리고(is-pressing), 복사되면 테두리가 잠깐 빛납니다(is-copied).
+  되는 기기에서는 짧은 진동(`navigator.vibrate(15)`)도 울립니다.
+- 손가락이 10px 넘게 움직이거나 스크롤이 시작되면 취소됩니다(pointermove·pointercancel).
+- `navigator.clipboard.writeText` 를 먼저 쓰고, 막히면 숨은 `textarea` + `document.execCommand("copy")` 로 넘어갑니다.
+- 터치 기기(`@media (hover: none)`)에서만 브라우저 기본 선택을 끕니다(`-webkit-touch-callout: none`).
+  데스크톱에서는 드래그 선택이 그대로 되고, 말풍선에 마우스를 올리면 `⧉` 버튼이 나타납니다.
+- `📸 캡처` 구간 선택 중에는 복사가 꺼집니다(말풍선 누르기는 구간 선택으로만 동작).
+
+Pickle 미니앱(`mini-apps/ai-office/`)도 같은 블록(`/* @copy:start */` ~ `/* @copy:end */`)을 바이트까지 똑같이 품고 있어 동작이 같습니다.
+`work/ai-office-capture-test/test_copy.py` 가 두 곳의 블록 일치와 동작을 확인합니다.
+
 ## 설정
 
 `config.js` 의 공개 값 두 개만 채우면 됩니다. 비밀 키는 절대 넣지 마세요.
