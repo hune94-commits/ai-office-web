@@ -1273,8 +1273,37 @@ const CAPTURE = (() => {
     return headers;
   }
 
-  /** 파일 하나를 릴레이에 올리고 {id, url, …} 을 받는다. */
-  async function uploadOne(file) {
+  /** 올리기 실패를 상태 코드·사유와 함께 전한다. */
+  class UploadError extends Error {
+    constructor(message, status) {
+      const text = status ? `${message} (HTTP ${status})` : message;
+      super(text);
+      this.name = "UploadError";
+      this.status = status || 0;
+    }
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new UploadError("기기에서 파일을 읽지 못했어요", 0));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function savedFile(response, data, how) {
+    if (!response.ok || !data || !data.ok) {
+      const reason = (data && (data.detail || data.message)) || `업로드 거부 (${how})`;
+      throw new UploadError(String(reason).slice(0, 160), response.status);
+    }
+    const saved = (data.files || [])[0];
+    if (!saved) throw new UploadError("서버가 첨부를 저장하지 못했어요", response.status || 502);
+    return saved;
+  }
+
+  /** multipart/form-data 로 올린다(평상시 경로). */
+  async function uploadMultipart(file) {
     const form = new FormData();
     form.append("file", file, file.name || "file");
     let response;
@@ -1284,20 +1313,65 @@ const CAPTURE = (() => {
         headers: authHeaders(),
         body: form,
       });
-    } catch {
-      throw new Error("서버에 닿지 못했어요");
+    } catch (_) {
+      throw new UploadError("multipart 전송이 막혔어요", 0);
     }
     if (response.status === 401) {
       endSession("세션이 만료됐어요. 다시 로그인해 주세요.");
-      throw new Error("세션이 만료됐어요");
+      throw new UploadError("세션이 만료됐어요", 401);
     }
     const data = await response.json().catch(() => null);
-    if (!response.ok || !data || !data.ok) {
-      throw new Error((data && (data.detail || data.message)) || "첨부를 올리지 못했어요");
+    return savedFile(response, data, "multipart");
+  }
+
+  /** 같은 파일을 JSON(base64)로 다시 보낸다 — 모바일 망·중계 서버가 multipart 를 깨뜨릴 때. */
+  async function uploadBase64(file) {
+    const dataUrl = await readFileAsDataUrl(file);
+    const comma = dataUrl.indexOf(",");
+    if (comma < 0) throw new UploadError("기기에서 파일을 읽지 못했어요", 0);
+    const headers = Object.assign(authHeaders(), { "Content-Type": "application/json" });
+    let response;
+    try {
+      response = await fetch(`${BASE}/api/agent-chat/upload`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: file.name || "file",
+          mime: file.type || "application/octet-stream",
+          data_base64: dataUrl.slice(comma + 1),
+        }),
+      });
+    } catch (_) {
+      throw new UploadError("base64 재시도도 서버에 닿지 못했어요", 0);
     }
-    const saved = (data.files || [])[0];
-    if (!saved) throw new Error("첨부를 올리지 못했어요");
-    return saved;
+    if (response.status === 401) {
+      endSession("세션이 만료됐어요. 다시 로그인해 주세요.");
+      throw new UploadError("세션이 만료됐어요", 401);
+    }
+    const data = await response.json().catch(() => null);
+    return savedFile(response, data, "base64");
+  }
+
+  /** 파일 하나를 릴레이에 올리고 {id, url, …} 을 받는다.
+   *  multipart 가 막히면(네트워크·415·5xx) 같은 파일을 JSON(base64)로 한 번 더 시도한다.
+   *  세션 만료(401)·용량 초과(413)는 다시 보내도 같으니 그대로 알린다. */
+  async function uploadOne(file) {
+    let first = null;
+    try {
+      return await uploadMultipart(file);
+    } catch (error) {
+      first = error;
+      const status = (error && error.status) || 0;
+      if (status === 401 || status === 403 || status === 413) throw error;
+    }
+    try {
+      return await uploadBase64(file);
+    } catch (second) {
+      const status = (second && second.status) || 0;
+      if (status === 401 || status === 403 || status === 413) throw second;
+      const reason = (second && second.message) || "첨부를 올리지 못했어요";
+      throw new UploadError(`${reason} · 처음 시도: ${first ? first.message : "알 수 없음"}`, status);
+    }
   }
 
   async function addFiles(scope, fileList) {
