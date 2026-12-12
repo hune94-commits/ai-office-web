@@ -613,11 +613,12 @@
   async function ackSeen(items) {
     const ids = items
       .filter((item) => !item.acked && !state.lastAck.has(item.id))
-      .map((item) => item.id);
+      .map((item) => item.id)
+      .slice(0, 50);
     if (!ids.length) return;
     ids.forEach((id) => state.lastAck.add(id));
     try {
-      await api("/api/agent-chat/ack", { method: "POST", body: { ids: ids.slice(0, 50) } });
+      await api("/api/agent-chat/ack", { method: "POST", body: { ids } });
       state.feed.forEach((item) => {
         if (ids.includes(item.id)) item.acked = true;
       });

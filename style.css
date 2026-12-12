@@ -1034,6 +1034,12 @@ textarea::placeholder {
   }
 }
 
+@media (hover: none) {
+  .hide-btn {
+    opacity: 0.8;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
