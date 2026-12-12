@@ -8,7 +8,7 @@
 window.AI_OFFICE_CONFIG = {
   GOOGLE_CLIENT_ID:
     "294308157614-v6io45qi7qjt78rte4u0hsovle00fefv.apps.googleusercontent.com",
-  RELAY_BASE_URL: "https://ai-office-relay.onrender.com",
+  RELAY_BASE_URL: "https://ai-office-relay-xcws.onrender.com",
   POLL_DESK_MS: 25000,
   POLL_ROOM_MS: 28000,
 };
