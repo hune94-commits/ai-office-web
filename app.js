@@ -403,8 +403,9 @@
     card.append(body);
 
     if (item.status === "done" && item.reply) {
+      const replier = isMine(item.source) ? item.target_label : item.source_label;
       const reply = el("div", "reply-box");
-      reply.append(el("span", "reply-who", `${item.target_label}의 답변 · ${fmtTime(item.replied_at)}`));
+      reply.append(el("span", "reply-who", `${replier}의 답변 · ${fmtTime(item.replied_at)}`));
       reply.append(document.createTextNode(item.reply));
       card.append(reply);
     }
@@ -480,6 +481,9 @@
       } else {
         els.roomFeed.append(bubble(item, parsed));
       }
+      if (item.status === "done" && item.reply) {
+        els.roomFeed.append(replyBubble(item));
+      }
     });
 
     updateStatus();
@@ -495,6 +499,21 @@
     const pre = el("pre", "relay-pre", parsed.body || parsed.topic || "");
     wrap.append(pre);
     return wrap;
+  }
+
+  function replyBubble(item) {
+    const synth = {
+      ...item,
+      id: `${item.id}-reply`,
+      message: item.reply || "",
+      source: item.target,
+      source_label: item.target_label,
+      reply: null,
+      created_at: item.replied_at || item.created_at,
+    };
+    const node = bubble(synth, null);
+    node.dataset.id = item.id;
+    return node;
   }
 
   function bubble(item, parsed) {
@@ -536,11 +555,6 @@
       }
     } else {
       text.textContent = item.message || "";
-    }
-    if (item.status === "done" && item.reply) {
-      const reply = el("span", "sub", `↩ ${item.reply}`);
-      reply.style.whiteSpace = "pre-wrap";
-      text.append(reply);
     }
     body.append(text);
     body.append(el("div", "meta-time", fmtTime(item.created_at)));
