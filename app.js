@@ -75,6 +75,10 @@
     lastAck: new Set(),
     sending: false,
     booted: false,
+    // 구간 캡처: rows 는 화면에 그린 말풍선 순서 그대로의 설명
+    capture: { active: false, rows: [], sel: { start: null, end: null } },
+    // 보내기 전 첨부(올리는 중인 파일 포함)
+    attachments: { room: [], desk: [] },
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -105,6 +109,24 @@
     clearRoom: $("#clear-room"),
     refresh: $("#refresh-btn"),
     logout: $("#logout-btn"),
+    captureBtn: $("#capture-btn"),
+    captureBar: $("#capture-bar"),
+    captureStep: $("#capture-step"),
+    captureClear: $("#capture-clear"),
+    captureCancel: $("#capture-cancel"),
+    captureDock: $("#capture-dock"),
+    captureCount: $("#capture-count"),
+    captureSave: $("#capture-save"),
+    captureShare: $("#capture-share"),
+    roomAttach: $("#room-attach"),
+    roomFile: $("#room-file"),
+    roomPreview: $("#room-attach-preview"),
+    deskAttach: $("#desk-attach"),
+    deskFile: $("#desk-file"),
+    deskPreview: $("#desk-attach-preview"),
+    lightbox: $("#lightbox"),
+    lightboxImg: $("#lightbox-img"),
+    lightboxClose: $("#lightbox-close"),
   };
 
   // ------------------------------------------------------------- 작은 도구
@@ -554,6 +576,10 @@
 
   // ------------------------------------------------------------- 탭 · 폴링
   function switchTab(tab) {
+    if (state.capture.active) {
+      state.capture.active = false;
+      state.capture.sel = CAPTURE.select.empty();
+    }
     state.tab = tab;
     document.querySelectorAll(".tab").forEach((button) => {
       const active = button.dataset.tab === tab;
@@ -587,6 +613,8 @@
     }
     const data = await api("/api/agent-chat/feed?limit=100");
     state.feed = Array.isArray(data.items) ? data.items : [];
+    // 구간을 고르는 동안에는 화면을 갈아엎지 않는다(고른 구간이 풀리지 않게).
+    if (state.capture.active) return;
     renderActive();
   }
 
@@ -614,7 +642,7 @@
   function meetingText(node, item) {
     const parsed = parseMeeting(item.message);
     if (!parsed) {
-      richText(node, item.message || "");
+      richText(node, displayText(item.message));
       return;
     }
     const topic = el("span", "topic");
@@ -651,6 +679,10 @@
     const body = el("div", "msg-body");
     meetingText(body, item);
     card.append(body);
+
+    if (Array.isArray(item.attachments) && item.attachments.length) {
+      card.append(attachmentsView(item.attachments));
+    }
 
     if (item.status === "done" && item.reply) {
       const replier = isMine(item.source) ? item.target_label : item.source_label;
@@ -740,10 +772,812 @@
     return groups;
   }
 
+/* @capture:start */
+// ──────────────────────────────  말풍선 캡처  ──────────────────────────────
+// 바깥 라이브러리(html2canvas 같은 CDN)는 이 화면에서 못 불러온다.
+// 그래서 말풍선을 Canvas 2D 로 직접 그려 PNG 한 장으로 만든다.
+// rows: [{kind:"row"|"note", mine, agentId, who, badge, emoji, time, text, attachments, day}]
+const CAPTURE = (() => {
+  const W = 420;                                   // 그림의 CSS 폭
+  const PAD = 22;
+  const AVATAR = 30;
+  const GAP = 9;
+  const BUBBLE_MAX = W - PAD * 2 - AVATAR - GAP;
+  const LINE = 21;
+  const BUBBLE_PX = 13;
+  const BUBBLE_PY = 11;
+  const RADIUS = 14;
+  const WHO_H = 16;
+  const TIME_H = 15;
+  const CHIP_H = 26;                               // 첨부 배지 한 줄
+  const ROW_GAP = 10;                              // 말풍선 사이 숨통
+  const HEADER_H = 88;
+  const DAY_H = 36;
+  const NOTE_H = 30;
+  const FOOTER = 26;
+  const MAX_HEIGHT = 9000;                         // 캔버스 한계 보호
+
+  const FONT_FAMILY = 'Pretendard, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+  const F = {
+    title: '400 20px Jua, ' + FONT_FAMILY,
+    sub: '500 11.5px ' + FONT_FAMILY,
+    body: '500 14.5px ' + FONT_FAMILY,
+    who: '700 11.5px ' + FONT_FAMILY,
+    time: '500 10.5px ' + FONT_FAMILY,
+    day: '700 11.5px ' + FONT_FAMILY,
+    chip: '600 11px ' + FONT_FAMILY,
+    avatar: '500 15px "Apple Color Emoji", "Noto Color Emoji", ' + FONT_FAMILY,
+  };
+
+  /** maxWidth 안에 들어가도록 글을 줄로 나눈다. 공백에서 끊고, 한 단어가 넘치면 글자 단위로. */
+  function wrapText(text, maxWidth, measure) {
+    const source = String(text === undefined || text === null ? "" : text).replace(/\r/g, "");
+    const out = [];
+    source.split("\n").forEach((para) => {
+      if (!para) { out.push(""); return; }
+      let line = "";
+      para.split(" ").forEach((word, index) => {
+        const candidate = index === 0 || !line ? word : line + " " + word;
+        if (measure(candidate) <= maxWidth) { line = candidate; return; }
+        if (line) { out.push(line); line = ""; }
+        let chunk = "";
+        for (const ch of word) {
+          if (chunk && measure(chunk + ch) > maxWidth) { out.push(chunk); chunk = ""; }
+          chunk += ch;
+        }
+        line = chunk;
+      });
+      if (line) out.push(line);
+    });
+    return out.length ? out : [""];
+  }
+
+  /** 첨부 요약 — "📎 사진 2 · 영상 1". 그림 안에서는 파일을 그릴 수 없어 배지로만 알린다. */
+  function attachmentLabel(list) {
+    const counts = { image: 0, video: 0, file: 0 };
+    (list || []).forEach((item) => {
+      const raw = String((item && (item.kind || item.mime)) || "").toLowerCase();
+      if (raw.indexOf("video") === 0) counts.video += 1;
+      else if (raw.indexOf("image") === 0) counts.image += 1;
+      else counts.file += 1;
+    });
+    const parts = [];
+    if (counts.image) parts.push("사진 " + counts.image);
+    if (counts.video) parts.push("영상 " + counts.video);
+    if (counts.file) parts.push("파일 " + counts.file);
+    return parts.length ? "📎 " + parts.join(" · ") : "";
+  }
+
+  /** 말풍선 하나 — 줄바꿈된 줄과 말풍선 크기, 행 높이를 정한다. */
+  function rowBlock(base, adapter) {
+    const inner = BUBBLE_MAX - BUBBLE_PX * 2;
+    const text = String(base.text === undefined || base.text === null ? "" : base.text);
+    const lines = wrapText(text, inner, (value) => adapter.measure(value, F.body));
+    let widest = 0;
+    lines.forEach((line) => {
+      const width = adapter.measure(line || " ", F.body);
+      if (width > widest) widest = width;
+    });
+    const chip = attachmentLabel(base.attachments);
+    const chipW = chip ? Math.min(inner, Math.ceil(adapter.measure(chip, F.chip)) + 20) : 0;
+    const bubbleW = Math.min(BUBBLE_MAX, Math.max(64, Math.ceil(Math.max(widest, chipW)) + BUBBLE_PX * 2));
+    const textH = Math.max(LINE, lines.length * LINE);
+    const bubbleH = textH + BUBBLE_PY * 2 + (chip ? CHIP_H : 0);
+    return {
+      kind: "row",
+      mine: Boolean(base.mine),
+      agentId: base.agentId || "unknown",
+      emoji: base.emoji || "?",
+      whoText: base.badge ? base.who + " · " + base.badge : base.who,
+      time: base.time || "",
+      lines,
+      chip,
+      chipW,
+      textH,
+      bubbleW,
+      bubbleH,
+      h: WHO_H + 3 + bubbleH + 3 + TIME_H + ROW_GAP,
+    };
+  }
+
+  /** 고른 말풍선(rows)을 그림 블록 목록으로 바꾼다. 날짜가 바뀌면 날짜 알약을 넣는다. */
+  function buildBlocks(rows, adapter) {
+    const blocks = [];
+    let lastDay = "";
+    (rows || []).forEach((row) => {
+      if (!row) return;
+      const day = row.day || "";
+      if (day && day !== lastDay) {
+        blocks.push({ kind: "day", text: day, h: DAY_H });
+        lastDay = day;
+      }
+      if (row.kind === "note") {
+        blocks.push({ kind: "note", text: row.text || "", h: NOTE_H });
+        return;
+      }
+      blocks.push(rowBlock(row, adapter));
+    });
+    return blocks;
+  }
+
+  /** 머리말을 붙이고 y 좌표를 매긴다. 너무 길면 앞부분을 잘라 낸다. */
+  function layout(rows, adapter) {
+    const blocks = buildBlocks(rows, adapter);
+    blocks.unshift({
+      kind: "header",
+      h: HEADER_H,
+      title: adapter.title || "AI 비서실",
+      subtitle: adapter.subtitle || "",
+      meta: adapter.meta || "",
+    });
+
+    const total = () => blocks.reduce((sum, block) => sum + block.h, 0);
+    let cut = 0;
+    while (total() + FOOTER > MAX_HEIGHT && blocks.length > 2) {
+      blocks.splice(1, 1);
+      cut += 1;
+    }
+    if (cut) blocks.splice(1, 0, { kind: "note", h: NOTE_H, text: "앞부분은 길이 때문에 잘라냈어요" });
+
+    let y = 0;
+    blocks.forEach((block) => { block.y = y; y += block.h; });
+    return { width: W, height: y + FOOTER, blocks, scale: 2 };
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.arcTo(x + w, y, x + w, y + radius, radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+    ctx.lineTo(x + radius, y + h);
+    ctx.arcTo(x, y + h, x, y + h - radius, radius);
+    ctx.lineTo(x, y + radius);
+    ctx.arcTo(x, y, x + radius, y, radius);
+    ctx.closePath();
+  }
+
+  function colorOf(theme, id) {
+    const map = {
+      pickle: [theme.pickle, theme.pickleInk],
+      pickle2: [theme.pickle2, theme.pickle2Ink],
+      muse: [theme.muse, theme.museInk],
+      vooy: [theme.vooy, theme.vooyInk],
+      all: [theme.all, theme.allInk],
+    };
+    if (id === "me") return [theme.me, theme.meInk];
+    return map[id] || [theme.card, theme.ink];
+  }
+
+  /** 블록을 실제로 그린다. ctx 는 model.scale 배로 확대된 상태로 둔다. */
+  function draw(ctx, model, theme) {
+    const scale = model.scale || 1;
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.fillStyle = theme.panel;
+    ctx.fillRect(0, 0, model.width, model.height);
+
+    model.blocks.forEach((block) => {
+      if (block.kind === "header") {
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = F.title;
+        ctx.fillStyle = theme.ink;
+        ctx.fillText(block.title, PAD, block.y + 34);
+        ctx.font = F.sub;
+        ctx.fillStyle = theme.muted;
+        ctx.fillText(block.subtitle, PAD, block.y + 56);
+        if (block.meta) ctx.fillText(block.meta, PAD, block.y + 73);
+        ctx.strokeStyle = theme.line;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(PAD, block.y + block.h - 1);
+        ctx.lineTo(model.width - PAD, block.y + block.h - 1);
+        ctx.stroke();
+        return;
+      }
+
+      if (block.kind === "day") {
+        ctx.font = F.day;
+        const width = Math.min(model.width - PAD * 2, ctx.measureText(block.text).width + 26);
+        const x = (model.width - width) / 2;
+        const y = block.y + 7;
+        roundRect(ctx, x, y, width, 22, 11);
+        ctx.fillStyle = theme.card;
+        ctx.fill();
+        ctx.strokeStyle = theme.line;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = theme.muted;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(block.text, model.width / 2, y + 11.5);
+        return;
+      }
+
+      if (block.kind === "note") {
+        ctx.font = F.sub;
+        const width = Math.min(model.width - PAD * 2, ctx.measureText(block.text).width + 24);
+        const x = (model.width - width) / 2;
+        const y = block.y + 5;
+        roundRect(ctx, x, y, width, 20, 10);
+        ctx.fillStyle = theme.card;
+        ctx.fill();
+        ctx.fillStyle = theme.muted;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(block.text, model.width / 2, y + 10.5);
+        return;
+      }
+
+      if (block.kind === "row") {
+        const mine = Boolean(block.mine);
+        const colors = colorOf(theme, mine ? "me" : block.agentId);
+        const bubbleX = mine ? model.width - PAD - block.bubbleW : PAD + AVATAR + GAP;
+        const avatarX = mine ? model.width - PAD - AVATAR : PAD;
+        const bubbleY = block.y + WHO_H + 3;
+        const centerY = bubbleY + Math.min(block.bubbleH / 2, 19);
+
+        ctx.beginPath();
+        ctx.arc(avatarX + AVATAR / 2, centerY, AVATAR / 2, 0, Math.PI * 2);
+        ctx.fillStyle = colors[0];
+        ctx.fill();
+        ctx.font = F.avatar;
+        ctx.fillStyle = colors[1];
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(block.emoji, avatarX + AVATAR / 2, centerY + 0.5);
+
+        ctx.font = F.who;
+        ctx.fillStyle = theme.muted;
+        ctx.textAlign = mine ? "right" : "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillText(block.whoText, mine ? bubbleX + block.bubbleW : bubbleX, block.y + 11);
+
+        roundRect(ctx, bubbleX, bubbleY, block.bubbleW, block.bubbleH, RADIUS);
+        ctx.fillStyle = colors[0];
+        ctx.fill();
+
+        ctx.font = F.body;
+        ctx.fillStyle = colors[1];
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        block.lines.forEach((line, index) => {
+          if (!line) return;
+          ctx.fillText(line, bubbleX + BUBBLE_PX, bubbleY + BUBBLE_PY + LINE * (index + 0.5));
+        });
+
+        // 첨부가 있던 말풍선은 그림 안에서 배지 카드로만 표시한다.
+        if (block.chip) {
+          const chipY = bubbleY + BUBBLE_PY + block.textH + 1;
+          roundRect(ctx, bubbleX + BUBBLE_PX, chipY, block.chipW, CHIP_H - 8, 8);
+          ctx.fillStyle = theme.card;
+          ctx.globalAlpha = 0.6;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.font = F.chip;
+          ctx.fillStyle = colors[1];
+          ctx.textBaseline = "middle";
+          ctx.fillText(block.chip, bubbleX + BUBBLE_PX + 10, chipY + (CHIP_H - 8) / 2);
+        }
+
+        ctx.font = F.time;
+        ctx.fillStyle = theme.muted;
+        ctx.textBaseline = "alphabetic";
+        ctx.textAlign = mine ? "right" : "left";
+        ctx.fillText(block.time, mine ? bubbleX + block.bubbleW : bubbleX, bubbleY + block.bubbleH + 12);
+        return;
+      }
+    });
+
+    ctx.font = F.time;
+    ctx.fillStyle = theme.muted;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText("AI 비서실", model.width / 2, model.height - 10);
+    ctx.restore();
+  }
+
+  /** 카톡식 구간 선택 — 순수 함수라 테스트에서 그대로 돌린다. */
+  const select = {
+    empty() { return { start: null, end: null }; },
+    tap(sel, index, total) {
+      const last = Math.max(0, (Number(total) || 1) - 1);
+      const i = Math.max(0, Math.min(last, Number(index) || 0));
+      if (sel && sel.start !== null && sel.start !== undefined && sel.end !== null && sel.end !== undefined) {
+        return { start: i, end: null };
+      }
+      if (!sel || sel.start === null || sel.start === undefined) return { start: i, end: null };
+      return { start: Number(sel.start), end: i };
+    },
+    range(sel) {
+      if (!sel || sel.start === null || sel.start === undefined) return null;
+      const end = sel.end === null || sel.end === undefined ? Number(sel.start) : Number(sel.end);
+      return [Math.min(Number(sel.start), end), Math.max(Number(sel.start), end)];
+    },
+    count(sel) {
+      const range = select.range(sel);
+      return range ? range[1] - range[0] + 1 : 0;
+    },
+    complete(sel) {
+      return Boolean(sel) && sel.start !== null && sel.start !== undefined && sel.end !== null && sel.end !== undefined;
+    },
+    has(sel, index) {
+      const range = select.range(sel);
+      return Boolean(range) && index >= range[0] && index <= range[1];
+    },
+    isAnchor(sel, index) {
+      if (!sel) return false;
+      return sel.start === index || sel.end === index;
+    },
+    hint(sel) {
+      if (!sel || sel.start === null || sel.start === undefined) return "캡처를 시작할 말풍선을 선택해주세요";
+      if (sel.end === null || sel.end === undefined) return "끝 말풍선을 선택해주세요 (같은 말풍선을 누르면 1개만 캡처)";
+      return select.count(sel) + "개 말풍선을 캡처해요 · 다른 말풍선을 누르면 처음부터 다시 고릅니다";
+    },
+    slice(rows, sel) {
+      const range = select.range(sel);
+      if (!range) return [];
+      return (rows || []).slice(range[0], range[1] + 1);
+    },
+  };
+
+  return {
+    W, PAD, AVATAR, BUBBLE_MAX, LINE, CHIP_H, MAX_HEIGHT, F,
+    wrapText, layout, draw, roundRect, attachmentLabel, select,
+  };
+})();
+/* @capture:end */
+
+
+  // ------------------------------------------------- 말풍선·첨부 표시 도우미
+  const ATTACH_LINE_RE = /^\s*\[첨부:[^\]]*\]\s*$/gm;
+
+  /** 본문에 박힌 `[첨부: …]` 안내 줄은 화면에서 숨긴다(말풍선 아래 카드로 보여 준다). */
+  function displayText(text) {
+    return String(text === undefined || text === null ? "" : text)
+      .replace(ATTACH_LINE_RE, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function humanSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n}B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)}KB`;
+    return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)}MB`;
+  }
+
+  function fileKind(file) {
+    const type = String((file && file.type) || "").toLowerCase();
+    if (type.indexOf("image/") === 0) return "image";
+    if (type.indexOf("video/") === 0) return "video";
+    return "file";
+  }
+
+  function openLightbox(url, alt) {
+    if (!url) return;
+    els.lightboxImg.src = url;
+    els.lightboxImg.alt = alt || "첨부 사진";
+    els.lightbox.classList.remove("hidden");
+  }
+
+  function closeLightbox() {
+    els.lightbox.classList.add("hidden");
+    els.lightboxImg.removeAttribute("src");
+  }
+
+  /** 말풍선 아래 첨부: 사진=썸네일(탭하면 크게), 영상=인라인 플레이어, 그 밖=내려받기 링크 */
+  function attachmentsView(list) {
+    const wrap = el("div", "attach-list");
+    (list || []).forEach((att) => {
+      if (!att || !att.url) return;
+      const mime = String(att.mime || "");
+      const kind = att.kind || (mime.indexOf("video/") === 0 ? "video" : mime.indexOf("image/") === 0 ? "image" : "file");
+      if (kind === "image") {
+        const button = el("button", "attach-thumb");
+        button.type = "button";
+        button.title = att.name || "사진";
+        const img = document.createElement("img");
+        img.src = att.url;
+        img.alt = att.name || "사진";
+        img.loading = "lazy";
+        button.append(img);
+        button.addEventListener("click", () => openLightbox(att.url, att.name));
+        wrap.append(button);
+        return;
+      }
+      if (kind === "video") {
+        const frame = el("div", "attach-video");
+        const video = document.createElement("video");
+        video.src = att.url;
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        frame.append(video);
+        wrap.append(frame);
+        return;
+      }
+      const link = el("a", "attach-file");
+      link.href = att.url;
+      link.download = att.name || "";
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.append(el("span", "attach-ico", "📎"));
+      link.append(el("span", "attach-name", att.name || "파일"));
+      link.append(el("span", "attach-size", humanSize(att.size)));
+      wrap.append(link);
+    });
+    return wrap;
+  }
+
+  // --------------------------------------------------------------- 첨부 올리기
+  function previewBox(scope) {
+    return scope === "desk" ? els.deskPreview : els.roomPreview;
+  }
+
+  function fileInput(scope) {
+    return scope === "desk" ? els.deskFile : els.roomFile;
+  }
+
+  function renderAttachPreview(scope) {
+    const box = previewBox(scope);
+    const list = state.attachments[scope];
+    box.replaceChildren();
+    box.classList.toggle("hidden", !list.length);
+    list.forEach((entry) => {
+      const chip = el("div", "attach-chip");
+      if (entry.uploading) chip.classList.add("is-busy");
+      if (entry.error) chip.classList.add("is-error");
+      const thumb = el("span", "chip-thumb");
+      if (entry.previewUrl) {
+        const img = document.createElement("img");
+        img.src = entry.previewUrl;
+        img.alt = entry.name || "첨부";
+        thumb.append(img);
+      } else {
+        thumb.textContent = entry.kind === "video" ? "🎬" : "📄";
+      }
+      const meta = el("span", "chip-meta");
+      meta.append(el("b", "", entry.name || "파일"));
+      meta.append(el("span", "", entry.error ? entry.error : entry.uploading ? "올리는 중…" : humanSize(entry.size)));
+      const remove = el("button", "chip-x", "✕");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "첨부 빼기");
+      remove.addEventListener("click", () => dropAttachment(scope, entry.key));
+      chip.append(thumb, meta, remove);
+      box.append(chip);
+    });
+  }
+
+  function dropAttachment(scope, key) {
+    const entry = state.attachments[scope].find((item) => item.key === key);
+    if (entry && entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+    state.attachments[scope] = state.attachments[scope].filter((item) => item.key !== key);
+    renderAttachPreview(scope);
+  }
+
+  function clearAttachments(scope) {
+    state.attachments[scope].forEach((entry) => {
+      if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+    });
+    state.attachments[scope] = [];
+    renderAttachPreview(scope);
+  }
+
+  function authHeaders() {
+    const headers = { Accept: "application/json" };
+    if (state.session && state.session.token) headers.Authorization = `Bearer ${state.session.token}`;
+    return headers;
+  }
+
+  /** 파일 하나를 릴레이에 올리고 {id, url, …} 을 받는다. */
+  async function uploadOne(file) {
+    const form = new FormData();
+    form.append("file", file, file.name || "file");
+    let response;
+    try {
+      response = await fetch(`${BASE}/api/agent-chat/upload`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: form,
+      });
+    } catch {
+      throw new Error("서버에 닿지 못했어요");
+    }
+    if (response.status === 401) {
+      endSession("세션이 만료됐어요. 다시 로그인해 주세요.");
+      throw new Error("세션이 만료됐어요");
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || !data.ok) {
+      throw new Error((data && (data.detail || data.message)) || "첨부를 올리지 못했어요");
+    }
+    const saved = (data.files || [])[0];
+    if (!saved) throw new Error("첨부를 올리지 못했어요");
+    return saved;
+  }
+
+  async function addFiles(scope, fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    for (const file of files) {
+      const kind = fileKind(file);
+      const entry = {
+        key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name || "파일",
+        size: file.size,
+        mime: file.type || "",
+        kind,
+        previewUrl: kind === "image" ? URL.createObjectURL(file) : "",
+        uploading: true,
+        error: "",
+        id: "",
+        url: "",
+      };
+      state.attachments[scope].push(entry);
+      renderAttachPreview(scope);
+      try {
+        const saved = await uploadOne(file);
+        entry.id = saved.id || "";
+        entry.url = saved.url || "";
+        entry.mime = saved.mime || entry.mime;
+        entry.name = saved.name || entry.name;
+        entry.size = Number(saved.size) || entry.size;
+        entry.kind = saved.kind || entry.kind;
+        entry.uploading = false;
+      } catch (error) {
+        entry.uploading = false;
+        entry.error = (error && error.message) || "올리지 못했어요";
+      }
+      renderAttachPreview(scope);
+    }
+  }
+
+  function readyAttachments(scope) {
+    return state.attachments[scope].filter((entry) => entry.id && !entry.uploading && !entry.error);
+  }
+
+  function attachmentsBusy(scope) {
+    return state.attachments[scope].some((entry) => entry.uploading);
+  }
+
+  // ------------------------------------------------------------- 구간 캡처 UI
+  function measureFactory(ctx) {
+    const cache = new Map();
+    return (text, font) => {
+      const key = `${font}\u0001${text}`;
+      const hit = cache.get(key);
+      if (hit !== undefined) return hit;
+      ctx.font = font;
+      const width = ctx.measureText(text).width;
+      cache.set(key, width);
+      return width;
+    };
+  }
+
+  function captureAdapter(measure) {
+    return {
+      measure,
+      title: "AI 비서실",
+      subtitle: "산이 · 솜이 · 원이 · 부이",
+      meta: `${fmtDay(new Date().toISOString())} 캡처`,
+    };
+  }
+
+  function captureTheme() {
+    const cs = getComputedStyle(document.documentElement);
+    const read = (name, fallback) => (cs.getPropertyValue(name) || "").trim() || fallback;
+    return {
+      panel: read("--panel", "#FBFAF6"),
+      card: read("--card", "#FFFFFF"),
+      ink: read("--ink", "#1F2023"),
+      muted: read("--muted", "#7C766B"),
+      line: read("--line-strong", "rgba(31,32,35,.16)"),
+      me: read("--me", "#FEE500"),
+      meInk: read("--me-ink", "#3A2E00"),
+      pickle: read("--pickle", "#CBF2E2"),
+      pickleInk: read("--pickle-ink", "#0E4A38"),
+      pickle2: read("--pickle2", "#D6E9FF"),
+      pickle2Ink: read("--pickle2-ink", "#123A5E"),
+      muse: read("--muse", "#EBE2FF"),
+      museInk: read("--muse-ink", "#3B2A63"),
+      vooy: read("--vooy", "#FFE1C8"),
+      vooyInk: read("--vooy-ink", "#5B3418"),
+      all: read("--all", "#DCD3F7"),
+      allInk: read("--all-ink", "#3A2A63"),
+    };
+  }
+
+  function stampName() {
+    const date = new Date(Date.now() + 9 * 3600 * 1000);
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}`;
+  }
+
+  function paintCapture() {
+    const active = state.capture.active;
+    const sel = state.capture.sel;
+    els.roomFeed.classList.toggle("is-capturing", active);
+    els.captureBtn.classList.toggle("is-on", active);
+    els.captureBar.classList.toggle("hidden", !active);
+    els.captureDock.classList.toggle("hidden", !active);
+    els.roomFeed.querySelectorAll("[data-row]").forEach((node) => {
+      const index = Number(node.dataset.row);
+      const on = active && CAPTURE.select.has(sel, index);
+      node.classList.toggle("cap-on", on);
+      node.classList.toggle("cap-dim", active && !on);
+      node.classList.toggle("cap-anchor", active && CAPTURE.select.isAnchor(sel, index));
+    });
+    els.captureStep.textContent = CAPTURE.select.hint(sel);
+    const count = CAPTURE.select.count(sel);
+    els.captureCount.textContent = `${count}개 선택`;
+    els.captureSave.disabled = !count;
+    els.captureShare.disabled = !count;
+  }
+
+  function startCapture() {
+    if (state.tab !== "room") switchTab("room");
+    if (!state.feed.filter((item) => !state.hidden.has(item.id)).length) {
+      toast("아직 캡처할 대화가 없어요");
+      return;
+    }
+    state.capture.active = true;
+    state.capture.sel = CAPTURE.select.empty();
+    renderRoom();
+    toast("캡처할 첫 말풍선을 눌러 주세요");
+  }
+
+  function endCapture() {
+    const wasActive = state.capture.active;
+    state.capture.active = false;
+    state.capture.sel = CAPTURE.select.empty();
+    if (wasActive) renderRoom();
+  }
+
+  function tapCaptureRow(index) {
+    state.capture.sel = CAPTURE.select.tap(state.capture.sel, index, state.capture.rows.length);
+    paintCapture();
+  }
+
+  function captureCanvas() {
+    const rows = CAPTURE.select.slice(state.capture.rows, state.capture.sel);
+    if (!rows.length) return null;
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext && canvas.getContext("2d");
+    if (!ctx) throw new Error("이 브라우저에서는 캡처를 그릴 수 없어요");
+    const model = CAPTURE.layout(rows, captureAdapter(measureFactory(ctx)));
+    canvas.width = Math.round(model.width * model.scale);
+    canvas.height = Math.round(model.height * model.scale);
+    CAPTURE.draw(ctx, model, captureTheme());
+    return canvas;
+  }
+
+  /** blob: 주소 + <a download> 는 폰의 저장/공유 시트를 여는 공식 경로다. */
+  function saveCanvas(canvas, name) {
+    const hand = (url, revoke) => {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.rel = "noopener";
+      document.body.append(link);
+      link.click();
+      setTimeout(() => {
+        try { link.remove(); } catch { /* 무시 */ }
+        if (revoke) {
+          try { URL.revokeObjectURL(url); } catch { /* 무시 */ }
+        }
+      }, 2000);
+    };
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((blob) => {
+        if (!blob) { hand(canvas.toDataURL("image/png"), false); return; }
+        try { hand(URL.createObjectURL(blob), true); }
+        catch { hand(canvas.toDataURL("image/png"), false); }
+      }, "image/png");
+    } else {
+      hand(canvas.toDataURL("image/png"), false);
+    }
+    toast("캡처를 저장했어요");
+  }
+
+  async function shareCanvas(canvas, name) {
+    const fallback = () => saveCanvas(canvas, name);
+    if (!navigator.share || typeof canvas.toBlob !== "function") return fallback();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) return fallback();
+    let file;
+    try {
+      file = new File([blob], name, { type: "image/png" });
+    } catch {
+      return fallback();
+    }
+    if (navigator.canShare && !navigator.canShare({ files: [file] })) return fallback();
+    try {
+      await navigator.share({ files: [file], title: "AI 비서실 캡처" });
+      toast("공유 창을 열었어요");
+    } catch (error) {
+      if (!error || error.name !== "AbortError") fallback();
+    }
+    return undefined;
+  }
+
+  function doCapture(share) {
+    try {
+      const canvas = captureCanvas();
+      if (!canvas) {
+        toast("캡처할 말풍선을 골라 주세요");
+        return;
+      }
+      const name = `ai-office-chat-${stampName()}.png`;
+      if (share) shareCanvas(canvas, name).catch(() => saveCanvas(canvas, name));
+      else saveCanvas(canvas, name);
+    } catch (error) {
+      toast((error && error.message) || "캡처하지 못했어요");
+    }
+  }
+
   function renderRoom() {
     const nearBottom =
       els.roomFeed.scrollHeight - els.roomFeed.scrollTop - els.roomFeed.clientHeight < 120;
     els.roomFeed.replaceChildren();
+
+    // 화면에 그린 말풍선 순서대로 캡처용 설명을 모은다(구간 선택의 기준).
+    const rows = [];
+    state.capture.rows = rows;
+    const track = (node, descriptor) => {
+      const index = rows.push(descriptor) - 1;
+      node.dataset.row = String(index);
+      node.addEventListener("click", (event) => {
+        if (!state.capture.active) return;
+        event.preventDefault();
+        event.stopPropagation();
+        tapCaptureRow(Number(node.dataset.row));
+      });
+      return node;
+    };
+
+    const agentLabel = (id) => (AGENT_BY_ID[id] ? AGENT_BY_ID[id].label : ME.includes(id) ? "나" : id || "");
+    const rowDescriptor = (item, parsed, reach) => {
+      const mine = isMine(item);
+      const agent = agentOf(item);
+      const text = parsed
+        ? [parsed.topic, parsed.body && parsed.body !== parsed.topic ? parsed.body : ""]
+            .filter(Boolean)
+            .map(displayText)
+            .join("\n")
+        : displayText(item.message);
+      return {
+        kind: "row",
+        mine,
+        agentId: mine ? "me" : agent ? agent.id : "unknown",
+        who: mine ? "나" : item.source_label || agentLabel(item.source),
+        badge: Array.isArray(reach) && reach.length > 1 ? `${reach.length}명에게` : "",
+        emoji: mine ? "나" : agent ? agent.emoji : "?",
+        time: fmtTime(item.created_at),
+        text,
+        attachments: Array.isArray(item.attachments) ? item.attachments : [],
+        day: fmtDay(item.created_at),
+      };
+    };
+    const replyDescriptor = (item) => {
+      const agent = AGENT_BY_ID[item.target] || null;
+      const when = item.replied_at || item.created_at;
+      return {
+        kind: "row",
+        mine: false,
+        agentId: item.target || "unknown",
+        who: item.target_label || agentLabel(item.target),
+        badge: "",
+        emoji: agent ? agent.emoji : "?",
+        time: fmtTime(when),
+        text: displayText(item.reply),
+        attachments: [],
+        day: fmtDay(when),
+      };
+    };
 
     const visible = state.feed.filter((item) => !state.hidden.has(item.id));
     if (!visible.length) {
@@ -771,26 +1605,36 @@
       if (!group.batch) {
         const parsed = parseMeeting(head.message);
         if (parsed && parsed.turn >= 2) {
-          els.roomFeed.append(relayBadge(head, parsed));
+          els.roomFeed.append(
+            track(relayBadge(head, parsed), {
+              kind: "note",
+              text: `${parsed.turn}/${parsed.max}턴 · ${head.target_label || agentLabel(head.target)}에게 전달`,
+              day,
+            }),
+          );
         } else {
-          els.roomFeed.append(bubble(head, parsed));
+          els.roomFeed.append(track(bubble(head, parsed), rowDescriptor(head, parsed)));
         }
         if (head.status === "done" && head.reply) {
-          els.roomFeed.append(replyBubble(head));
+          els.roomFeed.append(track(replyBubble(head), replyDescriptor(head)));
         }
         return;
       }
 
       // 내 질문은 한 번만. 아직 답이 없는 대상은 말풍선 없이 상태줄에서만 기다린다.
+      const reach = group.items.map((item) => item.target);
       els.roomFeed.append(
-        bubble(head, null, {
-          hideIds: group.items.map((item) => item.id),
-          reach: group.items.map((item) => item.target),
-        }),
+        track(
+          bubble(head, null, {
+            hideIds: group.items.map((item) => item.id),
+            reach,
+          }),
+          rowDescriptor(head, null, reach),
+        ),
       );
       group.items.forEach((item) => {
         if (item.status === "done" && item.reply) {
-          els.roomFeed.append(replyBubble(item));
+          els.roomFeed.append(track(replyBubble(item), replyDescriptor(item)));
         }
       });
     });
@@ -798,6 +1642,7 @@
     updateStatus();
     ackSeen(state.feed.filter((item) => ME.includes(item.target)));
     if (nearBottom) els.roomFeed.scrollTop = els.roomFeed.scrollHeight;
+    paintCapture();
   }
 
   function relayBadge(item, parsed) {
@@ -806,7 +1651,7 @@
     summary.textContent = `🤝 회의 ${parsed.turn}/${parsed.max} · ${item.target_label}에게 전달 중`;
     wrap.append(summary);
     const pre = el("pre", "relay-pre");
-    richText(pre, parsed.body || parsed.topic || "");
+    richText(pre, displayText(parsed.body || parsed.topic || ""));
     wrap.append(pre);
     return wrap;
   }
@@ -819,6 +1664,7 @@
       source: item.target,
       source_label: item.target_label,
       reply: null,
+      attachments: [],
       created_at: item.replied_at || item.created_at,
     };
     // ✕ 는 답변이 달린 원래 항목을 숨긴다(한 묶음이면 그 대상 답변만 사라진다).
@@ -871,13 +1717,16 @@
       text.append(topic);
       if (parsed.body && parsed.body !== parsed.topic) {
         const sub = el("span", "sub");
-        richText(sub, parsed.body);
+        richText(sub, displayText(parsed.body));
         text.append(sub);
       }
     } else {
-      richText(text, item.message || "");
+      richText(text, displayText(item.message));
     }
     body.append(text);
+    if (Array.isArray(item.attachments) && item.attachments.length) {
+      body.append(attachmentsView(item.attachments));
+    }
     body.append(el("div", "meta-time", fmtTime(item.created_at)));
     wrap.append(body);
     return wrap;
@@ -987,17 +1836,22 @@
 
   async function sendDesk() {
     const text = els.deskInput.value.trim();
-    if (!text) {
+    const ready = readyAttachments("desk");
+    if (!text && !ready.length) {
       els.deskInput.focus();
+      return;
+    }
+    if (attachmentsBusy("desk")) {
+      toast("첨부를 올리는 중이에요. 잠시만요");
       return;
     }
     els.deskSend.disabled = true;
     try {
-      const data = await api("/api/agent-chat/send", {
-        method: "POST",
-        body: { message: text, source: "web", target: state.deskTarget, meeting_turns: 1 },
-      });
+      const body = { message: text, source: "web", target: state.deskTarget, meeting_turns: 1 };
+      if (ready.length) body.attachments = ready.map((entry) => ({ id: entry.id }));
+      const data = await api("/api/agent-chat/send", { method: "POST", body });
       els.deskInput.value = "";
+      clearAttachments("desk");
       const created = createdItems(data);
       created.forEach((item) => state.feed.push(item));
       renderDesk();
@@ -1012,8 +1866,13 @@
 
   async function sendRoom() {
     const text = els.roomInput.value.trim();
-    if (!text || state.sending) {
-      if (!text) els.roomInput.focus();
+    const ready = readyAttachments("room");
+    if ((!text && !ready.length) || state.sending) {
+      if (!text && !ready.length) els.roomInput.focus();
+      return;
+    }
+    if (attachmentsBusy("room")) {
+      toast("첨부를 올리는 중이에요. 잠시만요");
       return;
     }
     state.sending = true;
@@ -1029,11 +1888,13 @@
       meeting_turns: meeting ? state.turns : 1,
     };
     if (participants) body.participants = participants;
+    if (ready.length) body.attachments = ready.map((entry) => ({ id: entry.id }));
 
     try {
       const data = await api("/api/agent-chat/send", { method: "POST", body });
       els.roomInput.value = "";
       autoGrow(els.roomInput);
+      clearAttachments("room");
       const created = createdItems(data);
       created.forEach((item) => state.feed.push(item));
       renderRoom();
@@ -1186,6 +2047,44 @@
 
   els.clearRoom.addEventListener("click", hideAllVisible);
   els.undoHide.addEventListener("click", undoHide);
+
+  // 📸 말풍선 구간 캡처
+  els.captureBtn.addEventListener("click", () => {
+    if (state.capture.active) endCapture();
+    else startCapture();
+  });
+  els.captureCancel.addEventListener("click", endCapture);
+  els.captureClear.addEventListener("click", () => {
+    state.capture.sel = CAPTURE.select.empty();
+    paintCapture();
+  });
+  els.captureSave.addEventListener("click", () => doCapture(false));
+  els.captureShare.addEventListener("click", () => doCapture(true));
+
+  // 📎 사진·영상·파일 첨부
+  els.roomAttach.addEventListener("click", () => els.roomFile.click());
+  els.deskAttach.addEventListener("click", () => els.deskFile.click());
+  els.roomFile.addEventListener("change", () => {
+    addFiles("room", els.roomFile.files);
+    els.roomFile.value = "";
+  });
+  els.deskFile.addEventListener("change", () => {
+    addFiles("desk", els.deskFile.files);
+    els.deskFile.value = "";
+  });
+
+  els.lightboxClose.addEventListener("click", closeLightbox);
+  els.lightbox.addEventListener("click", (event) => {
+    if (event.target === els.lightbox) closeLightbox();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!els.lightbox.classList.contains("hidden")) {
+      closeLightbox();
+      return;
+    }
+    if (state.capture.active) endCapture();
+  });
   els.refresh.addEventListener("click", () => {
     refreshFeed(true).catch((error) => toast(error.message || "새로고침 실패"));
   });

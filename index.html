@@ -74,10 +74,15 @@
                 maxlength="4000"
                 placeholder="예: @원이 @부이 오늘 저녁 메뉴 추천 ( @ 를 치면 대상이 떠요)"
               ></textarea>
-              <div class="compose-foot">
+              <div class="composer-foot">
                 <span class="tiny">25초마다 새 답변을 확인해요</span>
-                <button id="desk-send" class="primary" type="button">보내기</button>
+                <span class="compose-actions">
+                  <button id="desk-attach" class="ghost attach-btn" type="button" title="사진·영상·파일 첨부" aria-label="사진·영상·파일 첨부">📎</button>
+                  <button id="desk-send" class="primary" type="button">보내기</button>
+                </span>
+                <input id="desk-file" class="file-input" type="file" accept="image/*,video/*,*/*" multiple hidden />
               </div>
+              <div id="desk-attach-preview" class="attach-preview hidden"></div>
             </div>
 
             <div class="section-head">
@@ -102,12 +107,26 @@
               <p id="room-sub" class="tiny">28초마다 동기화 · 정리·되돌리기는 이 화면에서만</p>
             </div>
             <div class="room-tools">
+              <button id="capture-btn" class="ghost tiny-btn" type="button" title="말풍선 구간 캡처">📸 캡처</button>
               <button id="undo-hide" class="ghost tiny-btn hidden" type="button">되돌리기</button>
               <button id="clear-room" class="ghost tiny-btn" type="button">정리</button>
             </div>
           </div>
+          <div id="capture-bar" class="capture-bar hidden" role="status" aria-live="polite">
+            <span id="capture-step" class="capture-step">캡처를 시작할 말풍선을 선택해주세요</span>
+            <span class="capture-tools">
+              <button id="capture-clear" class="ghost tiny-btn" type="button">선택 해제</button>
+              <button id="capture-cancel" class="ghost tiny-btn" type="button">취소</button>
+            </span>
+          </div>
           <div id="room-feed" class="feed" aria-live="polite"></div>
           <div id="room-status" class="room-status"><span class="dot"></span><span>불러오는 중…</span></div>
+
+          <div id="capture-dock" class="capture-dock hidden" role="toolbar" aria-label="캡처 저장">
+            <span id="capture-count" class="capture-count">0개 선택</span>
+            <button id="capture-save" class="primary tiny-btn" type="button">저장(PNG)</button>
+            <button id="capture-share" class="ghost tiny-btn" type="button">공유</button>
+          </div>
 
           <form id="room-form" class="composer">
             <div class="composer-target">
@@ -127,7 +146,10 @@
               <div class="participants" id="participants"></div>
             </div>
             <p class="mention-tip">본문에 <b>@원이</b> 처럼 적으면 그 대상에게만, <b>@전체</b> 는 4명 모두에게 가요.</p>
+            <div id="room-attach-preview" class="attach-preview hidden"></div>
             <div class="composer-input">
+              <button id="room-attach" class="attach-btn" type="button" title="사진·영상·파일 첨부" aria-label="사진·영상·파일 첨부">📎</button>
+              <input id="room-file" class="file-input" type="file" accept="image/*,video/*,*/*" multiple hidden />
               <textarea
                 id="room-input"
                 rows="1"
@@ -142,5 +164,9 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="사진 크게 보기">
+      <button id="lightbox-close" class="lightbox-close" type="button" aria-label="닫기">✕</button>
+      <img id="lightbox-img" alt="첨부 사진" />
+    </div>
   </body>
 </html>
