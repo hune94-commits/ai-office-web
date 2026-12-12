@@ -40,7 +40,7 @@
 
   // 말풍선에서 @이름 을 배지로 보여줄 때 쓰는 표 (서버와 같은 별칭)
   const MENTION_RENDER_RE =
-    /@(부하피클|제2피클|pickle2|pickle|산이|피클|뮤즈|muse|부이|vooy|전체|모두|all)/gi;
+    /@(부하피클|부하|제2피클|pickle2|pickle|산이|피클|뮤즈|muse|부이|vooy|전체|모두|all)/gi;
   const MENTION_KEY_AGENT = {
     산이: "pickle",
     피클: "pickle",
@@ -381,7 +381,7 @@
       moveMention(ctl, -1);
       return true;
     }
-    if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+    if ((event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) || event.key === "Tab") {
       const option = ctl.options[ctl.index];
       if (!option) return false;
       event.preventDefault();
