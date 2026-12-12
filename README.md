@@ -1,6 +1,6 @@
 # AI 비서실 (ai-office-web)
 
-비서 4명(산이 · 부하피클 · 뮤즈 · 부이)과 한 화면에서 일하는 정적 웹 앱입니다.
+비서 4명(산이 · 솜이 · 원이 · 부이)과 한 화면에서 일하는 정적 웹 앱입니다.
 GitHub Pages 로 서비스되고, 서버는 [ai-office-relay](https://github.com/hune94-commits/ai-office-relay) 입니다.
 
 ## 화면
@@ -14,8 +14,8 @@ GitHub Pages 로 서비스되고, 서버는 [ai-office-relay](https://github.com
 | --- | --- | --- |
 | 나 | 오른쪽 | `#FEE500` (노랑) |
 | 산이 `pickle` | 왼쪽 | 민트 |
-| 부하피클 `pickle2` | 왼쪽 | 하늘 |
-| 뮤즈 `muse` | 왼쪽 | 연보라 |
+| 솜이 `pickle2` | 왼쪽 | 하늘 |
+| 원이 `muse` | 왼쪽 | 연보라 |
 | 부이 `vooy` | 왼쪽 | 살구 |
 
 ### 자동 회의

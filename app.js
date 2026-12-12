@@ -1,6 +1,6 @@
 /**
  * AI 비서실 — 정적 프론트엔드
- * 4인(산이·부하피클·뮤즈·부이) + 나, 자동 회의 중계.
+ * 4인(산이·솜이·원이·부이) + 나, 자동 회의 중계.
  * 세션 토큰은 sessionStorage 에만 둔다. 비밀값은 이 파일에 없다.
  */
 (() => {
@@ -17,8 +17,8 @@
 
   const AGENTS = [
     { id: "pickle", label: "산이", emoji: "🌿", color: "var(--pickle)" },
-    { id: "pickle2", label: "부하피클", emoji: "🧰", color: "var(--pickle2)" },
-    { id: "muse", label: "뮤즈", emoji: "🎨", color: "var(--muse)" },
+    { id: "pickle2", label: "솜이", emoji: "🧰", color: "var(--pickle2)" },
+    { id: "muse", label: "원이", emoji: "🎨", color: "var(--muse)" },
     { id: "vooy", label: "부이", emoji: "🐥", color: "var(--vooy)" },
   ];
   const AGENT_BY_ID = Object.fromEntries(AGENTS.map((agent) => [agent.id, agent]));
@@ -28,27 +28,29 @@
   const MENTION_OPTIONS = [
     { key: "산이", agent: "pickle", hint: "피클·pickle", aliases: ["산이", "피클", "pickle"] },
     {
-      key: "부하피클",
+      key: "솜이",
       agent: "pickle2",
-      hint: "제2피클·pickle2",
-      aliases: ["부하피클", "부하", "제2피클", "pickle2"],
+      hint: "부하피클·pickle2",
+      aliases: ["솜이", "부하피클", "부하", "제2피클", "pickle2"],
     },
-    { key: "뮤즈", agent: "muse", hint: "muse", aliases: ["뮤즈", "muse"] },
+    { key: "원이", agent: "muse", hint: "뮤즈·muse", aliases: ["원이", "뮤즈", "muse"] },
     { key: "부이", agent: "vooy", hint: "vooy", aliases: ["부이", "vooy"] },
     { key: "전체", agent: null, hint: "4명 모두", aliases: ["전체", "모두", "all"] },
   ];
 
   // 말풍선에서 @이름 을 배지로 보여줄 때 쓰는 표 (서버와 같은 별칭)
   const MENTION_RENDER_RE =
-    /@(부하피클|부하|제2피클|pickle2|pickle|산이|피클|뮤즈|muse|부이|vooy|전체|모두|all)/gi;
+    /@(부하피클|제2피클|pickle2|솜이|부하|산이|피클|pickle|원이|뮤즈|muse|부이|vooy|전체|모두|all)/gi;
   const MENTION_KEY_AGENT = {
     산이: "pickle",
     피클: "pickle",
     pickle: "pickle",
+    솜이: "pickle2",
     부하피클: "pickle2",
     부하: "pickle2",
     제2피클: "pickle2",
     pickle2: "pickle2",
+    원이: "muse",
     뮤즈: "muse",
     muse: "muse",
     부이: "vooy",
@@ -698,7 +700,7 @@
   }
 
   // ---------------------------------------------------- 한 묶음(@멘션 배치)
-  // @전체 · @뮤즈 @부이 처럼 여러 명에게 보내면 서버는 대상마다 항목을 따로 만든다.
+  // @전체 · @원이 @부이 처럼 여러 명에게 보내면 서버는 대상마다 항목을 따로 만든다.
   // (같은 message · meeting_id 없음 · created_at 이 거의 같은 시각)
   // 그대로 그리면 내 질문 말풍선이 대상 수만큼 반복되므로 한 묶음으로 접는다.
   const BATCH_WINDOW_MS = 10000;
