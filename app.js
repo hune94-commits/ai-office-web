@@ -1944,7 +1944,7 @@ const CAPTURE = (() => {
       : displayText(item.message);
     const copyNote = (value, ok) => toast(ok ? "메시지를 복사했어요" : "복사하지 못했어요 · 다시 시도해 주세요");
     COPYPRESS.attach(text, { enabled: () => !state.capture.active, onCopy: copyNote });
-    const copyBtn = el("button", "copy-btn", "⧉");
+    const copyBtn = el("button", "copy-btn", "복사");
     copyBtn.type = "button";
     copyBtn.title = "메시지 복사";
     copyBtn.setAttribute("aria-label", "메시지 복사");
