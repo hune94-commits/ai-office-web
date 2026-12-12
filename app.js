@@ -23,6 +23,41 @@
   ];
   const AGENT_BY_ID = Object.fromEntries(AGENTS.map((agent) => [agent.id, agent]));
 
+  // @멘션 후보 (입력창 자동완성 순서)
+  const MENTION_ALL = { label: "전체", emoji: "📣", color: "#b9a6ff" };
+  const MENTION_OPTIONS = [
+    { key: "산이", agent: "pickle", hint: "피클·pickle", aliases: ["산이", "피클", "pickle"] },
+    {
+      key: "부하피클",
+      agent: "pickle2",
+      hint: "제2피클·pickle2",
+      aliases: ["부하피클", "부하", "제2피클", "pickle2"],
+    },
+    { key: "뮤즈", agent: "muse", hint: "muse", aliases: ["뮤즈", "muse"] },
+    { key: "부이", agent: "vooy", hint: "vooy", aliases: ["부이", "vooy"] },
+    { key: "전체", agent: null, hint: "4명 모두", aliases: ["전체", "모두", "all"] },
+  ];
+
+  // 말풍선에서 @이름 을 배지로 보여줄 때 쓰는 표 (서버와 같은 별칭)
+  const MENTION_RENDER_RE =
+    /@(부하피클|제2피클|pickle2|pickle|산이|피클|뮤즈|muse|부이|vooy|전체|모두|all)/gi;
+  const MENTION_KEY_AGENT = {
+    산이: "pickle",
+    피클: "pickle",
+    pickle: "pickle",
+    부하피클: "pickle2",
+    부하: "pickle2",
+    제2피클: "pickle2",
+    pickle2: "pickle2",
+    뮤즈: "muse",
+    muse: "muse",
+    부이: "vooy",
+    vooy: "vooy",
+    전체: "all",
+    모두: "all",
+    all: "all",
+  };
+
   const state = {
     session: null,
     tab: "desk",
@@ -154,6 +189,211 @@
 
   function agentOf(item) {
     return AGENT_BY_ID[item.target] || AGENT_BY_ID[item.source] || null;
+  }
+
+  // ------------------------------------------------------------- @멘션 표시
+  function mentionNodes(text) {
+    const source = String(text === undefined || text === null ? "" : text);
+    const nodes = [];
+    let last = 0;
+    let match;
+    MENTION_RENDER_RE.lastIndex = 0;
+    while ((match = MENTION_RENDER_RE.exec(source)) !== null) {
+      if (match.index > last) nodes.push(document.createTextNode(source.slice(last, match.index)));
+      const agent = MENTION_KEY_AGENT[String(match[1] || "").toLowerCase()] || "all";
+      const badge = el("span", "mention", match[0]);
+      badge.dataset.agent = agent;
+      nodes.push(badge);
+      last = match.index + match[0].length;
+    }
+    if (last < source.length) nodes.push(document.createTextNode(source.slice(last)));
+    return nodes;
+  }
+
+  /** 본문을 XSS 없이(@이름 만 배지로) 채워 넣는다. */
+  function richText(node, text) {
+    node.replaceChildren(...mentionNodes(text));
+    return node;
+  }
+
+  function mentionChips(targets) {
+    const row = el("div", "msg-mentions");
+    (targets || []).forEach((id) => {
+      const agent = AGENT_BY_ID[id];
+      if (!agent) return;
+      const badge = el("span", "mention", `@${agent.label}`);
+      badge.dataset.agent = agent.id;
+      row.append(badge);
+    });
+    return row;
+  }
+
+  // ------------------------------------------------------ @멘션 자동완성
+  const mentionControllers = new Map();
+
+  function mentionController(input) {
+    if (!input) return null;
+    if (mentionControllers.has(input)) return mentionControllers.get(input);
+    const pop = el("div", "mention-pop hidden");
+    pop.setAttribute("role", "listbox");
+    pop.setAttribute("aria-label", "멘션 대상");
+    document.body.append(pop);
+
+    const ctl = { input, pop, active: false, options: [], index: 0, at: -1, query: "" };
+    mentionControllers.set(input, ctl);
+
+    input.addEventListener("input", () => syncMention(ctl));
+    input.addEventListener("click", () => syncMention(ctl));
+    input.addEventListener("keyup", (event) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) syncMention(ctl);
+    });
+    input.addEventListener("blur", () => window.setTimeout(() => hideMention(ctl), 150));
+    window.addEventListener("resize", () => hideMention(ctl));
+    window.addEventListener("scroll", () => hideMention(ctl), true);
+    return ctl;
+  }
+
+  function mentionCandidates(query) {
+    const needle = query.toLowerCase();
+    if (!needle) return MENTION_OPTIONS.slice();
+    return MENTION_OPTIONS.filter((option) =>
+      option.aliases.some((alias) => alias.toLowerCase().startsWith(needle)),
+    );
+  }
+
+  function syncMention(ctl) {
+    const input = ctl.input;
+    if (document.activeElement !== input) return hideMention(ctl);
+    const caret = input.selectionStart === null ? input.value.length : input.selectionStart;
+    if (caret !== input.selectionEnd) return hideMention(ctl);
+
+    const before = input.value.slice(0, caret);
+    const at = before.lastIndexOf("@");
+    if (at < 0) return hideMention(ctl);
+
+    const query = before.slice(at + 1);
+    if (/\s/.test(query) || query.length > 12) return hideMention(ctl);
+    // 메일 주소처럼 글자에 붙은 @ 는 멘션이 아니다.
+    if (at > 0 && !/\s/.test(before[at - 1])) return hideMention(ctl);
+
+    const options = mentionCandidates(query);
+    if (!options.length) return hideMention(ctl);
+
+    const wasActive = ctl.active;
+    ctl.active = true;
+    ctl.at = at;
+    ctl.query = query;
+    ctl.options = options;
+    if (!wasActive || ctl.index >= options.length) ctl.index = 0;
+    renderMentionPopup(ctl);
+    positionMentionPopup(ctl);
+  }
+
+  function renderMentionPopup(ctl) {
+    ctl.pop.replaceChildren();
+    ctl.options.forEach((option, i) => {
+      const meta = option.agent ? AGENT_BY_ID[option.agent] : MENTION_ALL;
+      const row = el("button", "mention-item");
+      row.type = "button";
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", i === ctl.index ? "true" : "false");
+      row.classList.toggle("is-on", i === ctl.index);
+      const dot = el("span", "mention-dot");
+      dot.style.background = meta ? meta.color : "#ddd";
+      dot.textContent = meta ? meta.emoji : "•";
+      row.append(dot, el("span", "mention-name", `@${option.key}`), el("span", "mention-hint", option.hint));
+      row.addEventListener("pointerdown", (event) => event.preventDefault());
+      row.addEventListener("click", () => applyMention(ctl, option));
+      ctl.pop.append(row);
+    });
+    ctl.pop.classList.remove("hidden");
+  }
+
+  function positionMentionPopup(ctl) {
+    const rect = ctl.input.getBoundingClientRect();
+    const pop = ctl.pop;
+    const width = Math.min(Math.max(rect.width, 200), 300);
+    pop.style.width = `${width}px`;
+    const height = pop.offsetHeight || 214;
+
+    if (rect.top > height + 16) {
+      pop.style.top = "auto";
+      pop.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 8)}px`;
+    } else {
+      pop.style.bottom = "auto";
+      pop.style.top = `${Math.max(8, Math.min(window.innerHeight - height - 8, rect.bottom + 8))}px`;
+    }
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+    pop.style.left = `${left}px`;
+  }
+
+  function hideMention(ctl) {
+    ctl.active = false;
+    ctl.options = [];
+    ctl.index = 0;
+    ctl.at = -1;
+    ctl.query = "";
+    ctl.pop.classList.add("hidden");
+  }
+
+  function moveMention(ctl, delta) {
+    const count = ctl.options.length;
+    if (!count) return;
+    ctl.index = (ctl.index + delta + count) % count;
+    Array.from(ctl.pop.children).forEach((row, i) => {
+      row.classList.toggle("is-on", i === ctl.index);
+      row.setAttribute("aria-selected", i === ctl.index ? "true" : "false");
+    });
+    const active = ctl.pop.children[ctl.index];
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+  }
+
+  function applyMention(ctl, option) {
+    const input = ctl.input;
+    const caret = input.selectionStart === null ? input.value.length : input.selectionStart;
+    const at = ctl.at >= 0 ? ctl.at : caret;
+    const insert = `@${option.key} `;
+    const head = input.value.slice(0, at);
+    const tail = input.value.slice(caret);
+    input.value = `${head}${insert}${tail}`;
+    const pos = head.length + insert.length;
+    try {
+      input.setSelectionRange(pos, pos);
+    } catch {
+      /* 무시 */
+    }
+    hideMention(ctl);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }
+
+  /** 팝업이 떠 있으면 키를 먹는다(Enter 로 전송되지 않게). */
+  function mentionKeydown(input, event) {
+    const ctl = mentionControllers.get(input);
+    if (!ctl || !ctl.active) return false;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveMention(ctl, 1);
+      return true;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveMention(ctl, -1);
+      return true;
+    }
+    if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+      const option = ctl.options[ctl.index];
+      if (!option) return false;
+      event.preventDefault();
+      applyMention(ctl, option);
+      return true;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideMention(ctl);
+      return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------------- API
@@ -372,12 +612,16 @@
   function meetingText(node, item) {
     const parsed = parseMeeting(item.message);
     if (!parsed) {
-      node.textContent = item.message || "";
+      richText(node, item.message || "");
       return;
     }
-    node.append(el("span", "topic", parsed.topic || item.topic || "(주제 없음)"));
+    const topic = el("span", "topic");
+    richText(topic, parsed.topic || item.topic || "(주제 없음)");
+    node.append(topic);
     if (parsed.body && parsed.body !== parsed.topic) {
-      node.append(el("span", "sub", parsed.body));
+      const sub = el("span", "sub");
+      richText(sub, parsed.body);
+      node.append(sub);
     }
   }
 
@@ -397,6 +641,10 @@
           : "대기 중";
     head.append(badge);
     card.append(head);
+
+    if (Array.isArray(item.mentions) && item.mentions.length > 1) {
+      card.append(mentionChips(item.mentions));
+    }
 
     const body = el("div", "msg-body");
     meetingText(body, item);
@@ -496,7 +744,8 @@
     const summary = el("summary");
     summary.textContent = `🤝 회의 ${parsed.turn}/${parsed.max} · ${item.target_label}에게 전달 중`;
     wrap.append(summary);
-    const pre = el("pre", "relay-pre", parsed.body || parsed.topic || "");
+    const pre = el("pre", "relay-pre");
+    richText(pre, parsed.body || parsed.topic || "");
     wrap.append(pre);
     return wrap;
   }
@@ -549,12 +798,16 @@
 
     const text = el("div", "text");
     if (parsed) {
-      text.append(el("span", "topic", parsed.topic || item.topic || "(주제 없음)"));
+      const topic = el("span", "topic");
+      richText(topic, parsed.topic || item.topic || "(주제 없음)");
+      text.append(topic);
       if (parsed.body && parsed.body !== parsed.topic) {
-        text.append(el("span", "sub", parsed.body));
+        const sub = el("span", "sub");
+        richText(sub, parsed.body);
+        text.append(sub);
       }
     } else {
-      text.textContent = item.message || "";
+      richText(text, item.message || "");
     }
     body.append(text);
     body.append(el("div", "meta-time", fmtTime(item.created_at)));
@@ -642,6 +895,19 @@
   }
 
   // ------------------------------------------------------------------ 전송
+  function createdItems(data) {
+    if (Array.isArray(data.items) && data.items.length) return data.items;
+    return data.item ? [data.item] : [];
+  }
+
+  function sentToast(created, fallbackLabel) {
+    const labels = Array.from(
+      new Set(created.map((item) => AGENT_BY_ID[item.target]?.label || item.target)),
+    );
+    if (labels.length > 1) return `${labels.join("·")} ${labels.length}명에게 보냈어요`;
+    return `${labels[0] || fallbackLabel}에게 보냈어요`;
+  }
+
   async function sendDesk() {
     const text = els.deskInput.value.trim();
     if (!text) {
@@ -655,9 +921,10 @@
         body: { message: text, source: "web", target: state.deskTarget, meeting_turns: 1 },
       });
       els.deskInput.value = "";
-      state.feed.push(data.item);
+      const created = createdItems(data);
+      created.forEach((item) => state.feed.push(item));
       renderDesk();
-      toast(`${AGENT_BY_ID[state.deskTarget]?.label || state.deskTarget}에게 보냈어요`);
+      toast(sentToast(created, AGENT_BY_ID[state.deskTarget]?.label || state.deskTarget));
       setTimeout(() => refreshFeed(false).catch(() => {}), 3500);
     } catch (error) {
       toast(error.message || "보내지 못했어요");
@@ -690,14 +957,15 @@
       const data = await api("/api/agent-chat/send", { method: "POST", body });
       els.roomInput.value = "";
       autoGrow(els.roomInput);
-      state.feed.push(data.item);
+      const created = createdItems(data);
+      created.forEach((item) => state.feed.push(item));
       renderRoom();
       els.roomFeed.scrollTop = els.roomFeed.scrollHeight;
-      toast(
-        meeting
-          ? `자동 회의 ${state.turns}턴 시작 · 첫 발언 ${AGENT_BY_ID[state.roomTarget]?.label || ""}`
-          : `${AGENT_BY_ID[state.roomTarget]?.label || ""}에게 질문을 보냈어요`,
-      );
+      if (meeting) {
+        toast(`자동 회의 ${state.turns}턴 시작 · 첫 발언 ${AGENT_BY_ID[state.roomTarget]?.label || ""}`);
+      } else {
+        toast(sentToast(created, AGENT_BY_ID[state.roomTarget]?.label || ""));
+      }
       setTimeout(() => refreshFeed(false).catch(() => {}), 4000);
     } catch (error) {
       toast(error.message || "보내지 못했어요");
@@ -816,6 +1084,7 @@
 
   els.deskSend.addEventListener("click", sendDesk);
   els.deskInput.addEventListener("keydown", (event) => {
+    if (mentionKeydown(els.deskInput, event)) return;
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       sendDesk();
@@ -828,11 +1097,15 @@
   });
   els.roomInput.addEventListener("input", () => autoGrow(els.roomInput));
   els.roomInput.addEventListener("keydown", (event) => {
+    if (mentionKeydown(els.roomInput, event)) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       sendRoom();
     }
   });
+
+  mentionController(els.deskInput);
+  mentionController(els.roomInput);
 
   els.clearRoom.addEventListener("click", hideAllVisible);
   els.undoHide.addEventListener("click", undoHide);

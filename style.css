@@ -972,6 +972,122 @@ textarea::placeholder {
   transform: translateX(-50%) translateY(0);
 }
 
+/* --------------------------------------------------------------- @멘션 */
+.mention {
+  display: inline-block;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 9px;
+  font-weight: 700;
+  font-size: 0.94em;
+  line-height: 1.5;
+  background: rgba(22, 24, 29, 0.07);
+  color: #3b3f46;
+  white-space: nowrap;
+}
+
+.mention[data-agent="pickle"] {
+  background: var(--pickle);
+  color: #14563f;
+}
+
+.mention[data-agent="pickle2"] {
+  background: var(--pickle2);
+  color: #14415c;
+}
+
+.mention[data-agent="muse"] {
+  background: var(--muse);
+  color: #40307a;
+}
+
+.mention[data-agent="vooy"] {
+  background: var(--vooy);
+  color: #7a4218;
+}
+
+.mention[data-agent="all"] {
+  background: #ffe9a8;
+  color: #6a4a00;
+}
+
+.msg-mentions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 7px;
+}
+
+.msg-mentions .mention {
+  font-size: 10.5px;
+}
+
+/* @ 입력 시 자동완성 팝업 */
+.mention-pop {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: 0 16px 36px rgba(32, 27, 18, 0.16);
+  max-height: min(46vh, 260px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+}
+
+.mention-item.is-on {
+  background: var(--bg-deep);
+}
+
+.mention-dot {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+}
+
+.mention-name {
+  font-weight: 700;
+}
+
+.mention-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.mention-tip {
+  margin: 2px 2px 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.mention-tip b {
+  color: var(--ink-soft);
+}
+
 /* --------------------------------------------------------------- 반응형 */
 @media (max-width: 640px) {
   .office {
@@ -994,6 +1110,12 @@ textarea::placeholder {
   }
   .bubble {
     max-width: 94%;
+  }
+  .mention-pop {
+    max-height: min(42vh, 220px);
+  }
+  .mention-item {
+    padding: 10px 10px;
   }
   .text {
     font-size: 13.5px;
