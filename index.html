@@ -124,8 +124,8 @@
 
           <div id="capture-dock" class="capture-dock hidden" role="toolbar" aria-label="캡처 저장">
             <span id="capture-count" class="capture-count">0개 선택</span>
-            <button id="capture-save" class="primary tiny-btn" type="button">저장(PNG)</button>
-            <button id="capture-share" class="ghost tiny-btn" type="button">공유</button>
+            <button id="capture-save" class="primary tiny-btn" type="button">🖼️ 갤러리 저장</button>
+            <button id="capture-share" class="ghost tiny-btn" type="button">📤 공유</button>
           </div>
 
           <form id="room-form" class="composer">
@@ -167,6 +167,22 @@
     <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="사진 크게 보기">
       <button id="lightbox-close" class="lightbox-close" type="button" aria-label="닫기">✕</button>
       <img id="lightbox-img" alt="첨부 사진" />
+    </div>
+
+    <div id="capture-preview" class="capture-preview hidden" role="dialog" aria-label="캡처 미리보기와 저장">
+      <div class="capture-preview-box">
+        <div class="capture-preview-head">
+          <strong>캡처 미리보기</strong>
+          <span id="capture-preview-meta" class="capture-preview-meta"></span>
+          <button id="capture-preview-close" class="capture-preview-close" type="button" aria-label="닫기">✕</button>
+        </div>
+        <div class="capture-preview-shot"><img id="capture-preview-img" alt="대화 캡처 미리보기" /></div>
+        <p class="capture-preview-tip">🖼️ 갤러리에 저장을 누르면 폰의 사진·다운로드로 들어가요. 그림을 길게 눌러 저장해도 돼요.</p>
+        <div class="capture-preview-acts">
+          <a id="capture-gallery" class="capture-gallery" href="#" download="ai-office-chat.png" role="button">🖼️ 갤러리에 저장</a>
+          <button id="capture-preview-share" class="capture-preview-share" type="button">📤 공유</button>
+        </div>
+      </div>
     </div>
   </body>
 </html>

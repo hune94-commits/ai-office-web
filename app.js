@@ -118,6 +118,12 @@
     captureCount: $("#capture-count"),
     captureSave: $("#capture-save"),
     captureShare: $("#capture-share"),
+    capturePreview: $("#capture-preview"),
+    capturePreviewImg: $("#capture-preview-img"),
+    capturePreviewMeta: $("#capture-preview-meta"),
+    captureGallery: $("#capture-gallery"),
+    capturePreviewShare: $("#capture-preview-share"),
+    capturePreviewClose: $("#capture-preview-close"),
     roomAttach: $("#room-attach"),
     roomFile: $("#room-file"),
     roomPreview: $("#room-attach-preview"),
@@ -1645,6 +1651,7 @@ const CAPTURE = (() => {
     const wasActive = state.capture.active;
     state.capture.active = false;
     state.capture.sel = CAPTURE.select.empty();
+    if (els.capturePreview && !els.capturePreview.classList.contains("hidden")) closeShotSheet();
     if (wasActive) renderRoom();
   }
 
@@ -1666,65 +1673,144 @@ const CAPTURE = (() => {
     return canvas;
   }
 
-  /** blob: 주소 + <a download> 는 폰의 저장/공유 시트를 여는 공식 경로다. */
-  function saveCanvas(canvas, name) {
-    const hand = (url, revoke) => {
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = name;
-      link.rel = "noopener";
-      document.body.append(link);
-      link.click();
-      setTimeout(() => {
-        try { link.remove(); } catch { /* 무시 */ }
-        if (revoke) {
-          try { URL.revokeObjectURL(url); } catch { /* 무시 */ }
-        }
-      }, 2000);
-    };
-    if (typeof canvas.toBlob === "function") {
-      canvas.toBlob((blob) => {
-        if (!blob) { hand(canvas.toDataURL("image/png"), false); return; }
-        try { hand(URL.createObjectURL(blob), true); }
-        catch { hand(canvas.toDataURL("image/png"), false); }
-      }, "image/png");
-    } else {
-      hand(canvas.toDataURL("image/png"), false);
+  // ── 캡처 저장: 먼저 그림을 보여 주고, 진짜 <a download> 를 손으로 누르게 한다 ──
+  // toDataURL 은 동기라 누른 그 순간에 blob: 주소까지 만들 수 있다(예전 toBlob 콜백은 제스처 밖이었다).
+  let captureShot = null;
+
+  function dataUrlBlob(dataUrl) {
+    try {
+      const text = String(dataUrl || "");
+      const comma = text.indexOf(",");
+      if (comma < 0 || typeof atob !== "function" || typeof Blob !== "function") return null;
+      const head = text.slice(0, comma);
+      if (head.indexOf("base64") < 0) return null;
+      const binary = atob(text.slice(comma + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const mime = (head.match(/^data:([^;]+)/) || [])[1] || "image/png";
+      return new Blob([bytes], { type: mime });
+    } catch {
+      return null;
     }
-    toast("캡처를 저장했어요");
   }
 
-  async function shareCanvas(canvas, name) {
-    const fallback = () => saveCanvas(canvas, name);
-    if (!navigator.share || typeof canvas.toBlob !== "function") return fallback();
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) return fallback();
-    let file;
+  /** 저장 링크에 쓸 주소. blob: 이 우선, 막히면 data: 로 내려간다. */
+  function shotUrl(dataUrl) {
+    const blob = dataUrlBlob(dataUrl);
     try {
-      file = new File([blob], name, { type: "image/png" });
+      if (blob && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        return { url: URL.createObjectURL(blob), blob, revoke: true };
+      }
     } catch {
-      return fallback();
+      /* data: 주소로 */
     }
-    if (navigator.canShare && !navigator.canShare({ files: [file] })) return fallback();
+    return { url: dataUrl, blob, revoke: false };
+  }
+
+  function releaseShot() {
+    if (captureShot && captureShot.revoke) {
+      try {
+        URL.revokeObjectURL(captureShot.url);
+      } catch {
+        /* 무시 */
+      }
+    }
+    captureShot = null;
+  }
+
+  function closeShotSheet() {
+    els.capturePreview.classList.add("hidden");
     try {
-      await navigator.share({ files: [file], title: "AI 비서실 캡처" });
-      toast("공유 창을 열었어요");
-    } catch (error) {
-      if (!error || error.name !== "AbortError") fallback();
+      els.capturePreviewImg.removeAttribute("src");
+    } catch {
+      /* 무시 */
     }
-    return undefined;
+  }
+
+  /** 만든 그림을 시트에 띄운다. 저장은 시트 안의 <a download> 를 사용자가 직접 누른다. */
+  function openShotSheet(canvas, name, count) {
+    const dataUrl = canvas.toDataURL("image/png");
+    releaseShot();
+    const made = shotUrl(dataUrl);
+    const kb = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
+    captureShot = { name, dataUrl, url: made.url, blob: made.blob, revoke: made.revoke };
+    els.capturePreviewImg.src = dataUrl;
+    els.captureGallery.href = made.url;
+    els.captureGallery.download = name;
+    els.capturePreviewMeta.textContent = `${count}개 말풍선 · ${kb}KB`;
+    els.capturePreview.classList.remove("hidden");
+  }
+
+  /** 시트를 못 띄우는 경우의 마지막 수단: 누른 그 순간 <a download> 를 직접 누른다. */
+  function saveCanvas(canvas, name) {
+    const made = shotUrl(canvas.toDataURL("image/png"));
+    const link = document.createElement("a");
+    link.href = made.url;
+    link.download = name;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    setTimeout(() => {
+      try {
+        link.remove();
+      } catch {
+        /* 무시 */
+      }
+      if (made.revoke) {
+        try {
+          URL.revokeObjectURL(made.url);
+        } catch {
+          /* 무시 */
+        }
+      }
+    }, 4000);
+  }
+
+  function shotFile(shot) {
+    if (!shot || !shot.blob) return null;
+    try {
+      return new File([shot.blob], shot.name, { type: "image/png" });
+    } catch {
+      return null;
+    }
+  }
+
+  /** 시트에 만든 그림을 폰 공유창으로 넘긴다. 공유가 막힌 기기면 저장 버튼을 안내한다. */
+  function shareShot() {
+    if (!captureShot) return;
+    const hint = "이 브라우저에서는 공유 대신 🖼️ 갤러리에 저장을 눌러 주세요";
+    const file = shotFile(captureShot);
+    if (!file || !navigator.share) {
+      toast(hint);
+      return;
+    }
+    if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+      toast(hint);
+      return;
+    }
+    navigator
+      .share({ files: [file], title: "AI 비서실 캡처" })
+      .then(() => toast("공유 창을 열었어요"))
+      .catch(() => {
+        /* 사용자가 취소 */
+      });
   }
 
   function doCapture(share) {
     try {
+      const rows = CAPTURE.select.slice(state.capture.rows, state.capture.sel);
       const canvas = captureCanvas();
       if (!canvas) {
         toast("캡처할 말풍선을 골라 주세요");
         return;
       }
       const name = `ai-office-chat-${stampName()}.png`;
-      if (share) shareCanvas(canvas, name).catch(() => saveCanvas(canvas, name));
-      else saveCanvas(canvas, name);
+      if (!els.capturePreview) {
+        saveCanvas(canvas, name);
+        return;
+      }
+      openShotSheet(canvas, name, rows.length);
+      if (share) shareShot();
     } catch (error) {
       toast((error && error.message) || "캡처하지 못했어요");
     }
@@ -2289,6 +2375,15 @@ const CAPTURE = (() => {
   });
   els.captureSave.addEventListener("click", () => doCapture(false));
   els.captureShare.addEventListener("click", () => doCapture(true));
+  els.capturePreviewClose.addEventListener("click", closeShotSheet);
+  els.capturePreviewShare.addEventListener("click", shareShot);
+  els.captureGallery.addEventListener("click", () => {
+    if (!captureShot) return;
+    toast("저장 창이 열리면 '저장'을 눌러 주세요");
+  });
+  els.capturePreview.addEventListener("click", (event) => {
+    if (event.target === els.capturePreview) closeShotSheet();
+  });
 
   // 📎 사진·영상·파일 첨부
   els.roomAttach.addEventListener("click", () => els.roomFile.click());

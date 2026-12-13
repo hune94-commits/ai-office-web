@@ -986,7 +986,7 @@ textarea::placeholder {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
   opacity: 0;
   transition: opacity 0.18s ease, transform 0.18s ease;
-  z-index: 40;
+  z-index: 120;
   max-width: calc(100% - 32px);
   text-align: center;
 }
@@ -1491,6 +1491,131 @@ textarea::placeholder {
 .capture-dock button[disabled] {
   opacity: 0.45;
   cursor: default;
+}
+
+/* 캡처한 그림 미리보기 + 갤러리 저장 시트 */
+.capture-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(10, 10, 12, 0.72);
+  padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
+}
+
+.capture-preview.hidden {
+  display: none;
+}
+
+.capture-preview-box {
+  width: 100%;
+  max-width: 520px;
+  max-height: calc(100vh - 28px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+
+.capture-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.capture-preview-head strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.capture-preview-meta {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.capture-preview-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  background: rgba(15, 18, 22, 0.07);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.capture-preview-shot {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  border-radius: 14px;
+  background: #101114;
+}
+
+.capture-preview-shot img {
+  display: block;
+  max-width: 100%;
+  max-height: min(52vh, 100%);
+  border-radius: 10px;
+}
+
+.capture-preview-tip {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.capture-preview-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.capture-gallery {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  text-decoration: none;
+  padding: 13px 10px;
+  border-radius: 13px;
+  background: var(--me);
+  color: var(--me-ink);
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.capture-preview-share {
+  flex: none;
+  padding: 13px 14px;
+  border-radius: 13px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 800;
+  border: 0;
+  background: rgba(15, 18, 22, 0.07);
+  color: var(--ink);
 }
 
 #capture-btn.is-on {
