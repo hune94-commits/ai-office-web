@@ -2377,10 +2377,6 @@ const CAPTURE = (() => {
   els.captureShare.addEventListener("click", () => doCapture(true));
   els.capturePreviewClose.addEventListener("click", closeShotSheet);
   els.capturePreviewShare.addEventListener("click", shareShot);
-  els.captureGallery.addEventListener("click", () => {
-    if (!captureShot) return;
-    toast("저장 창이 열리면 '저장'을 눌러 주세요");
-  });
   els.capturePreview.addEventListener("click", (event) => {
     if (event.target === els.capturePreview) closeShotSheet();
   });
