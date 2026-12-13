@@ -1483,9 +1483,18 @@ textarea::placeholder {
 
 .capture-count {
   margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 700;
   color: var(--ink);
+}
+
+.capture-dock .tiny-btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 .capture-dock button[disabled] {
